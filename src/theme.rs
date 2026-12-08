@@ -1,13 +1,17 @@
 //! Look and feel: palettes, egui visuals, fonts.
+use crate::store::UiStyle;
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Margin, Shadow, Stroke};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub struct Palette {
-    pub bg: Color32,       // window background
-    pub panel: Color32,    // side panels / cards
-    pub toolbar: Color32,  // toolbars
-    pub editor: Color32,   // editor + grid background
+    pub bg: Color32,              // window / workspace surface
+    pub surface_lowest: Color32,  // recessed inputs, editor, status bar, menu bar
+    pub surface_low: Color32,     // sidebar, toolbar strip, modal backdrop body
+    pub panel: Color32,           // surface_container: elevated cards, pills, modal chrome
+    pub surface_high: Color32,    // secondary buttons, hover, card headers
+    pub surface_highest: Color32, // active neutral pills, switch off track
+    pub editor: Color32,          // editor + grid background
     pub border: Color32,
     pub text: Color32,
     pub weak: Color32,
@@ -26,71 +30,134 @@ pub struct Palette {
     pub number: Color32,
 }
 
-pub fn pal(dark: bool) -> Palette {
+/// Look up the color palette for `(dark, style)`.
+pub fn pal_for(dark: bool, style: UiStyle) -> Palette {
     let c = |r, g, b| Color32::from_rgb(r, g, b);
     let a = |r, g, b, a| Color32::from_rgba_unmultiplied(r, g, b, a);
-    if dark {
-        Palette {
-            bg: c(30, 33, 39),
-            panel: c(37, 41, 49),
-            toolbar: c(43, 48, 58),
-            editor: c(26, 29, 34),
-            border: c(58, 64, 76),
-            text: c(215, 218, 224),
-            weak: c(133, 140, 153),
+    match (dark, style) {
+        (true, UiStyle::Modern) => Palette {
+            bg: c(17, 19, 25),
+            surface_lowest: c(11, 14, 20),
+            surface_low: c(25, 28, 34),
+            panel: c(29, 32, 38),
+            surface_high: c(39, 42, 48),
+            surface_highest: c(50, 53, 59),
+            editor: c(11, 14, 20),
+            border: c(43, 48, 59),
+            text: c(225, 226, 235),
+            weak: c(140, 145, 158),
             accent: c(91, 156, 255),
-            accent_soft: a(91, 156, 255, 60),
-            ok: c(88, 196, 126),
-            warn: c(240, 183, 76),
-            err: c(240, 100, 100),
+            accent_soft: a(91, 156, 255, 52),
+            ok: c(52, 211, 153),
+            warn: c(240, 168, 48),
+            err: c(255, 84, 73),
             zebra: a(255, 255, 255, 7),
             hover: a(255, 255, 255, 18),
             grid_line: a(255, 255, 255, 16),
-            cell_mod: a(240, 183, 76, 55),
-            cell_new: a(88, 196, 126, 55),
-            cell_del: a(240, 100, 100, 55),
-            header: c(45, 50, 61),
+            cell_mod: a(240, 168, 48, 55),
+            cell_new: a(52, 211, 153, 55),
+            cell_del: a(255, 84, 73, 55),
+            header: c(39, 42, 48),
             number: c(125, 190, 255),
-        }
-    } else {
-        Palette {
-            bg: c(244, 245, 248),
-            panel: c(255, 255, 255),
-            toolbar: c(236, 239, 244),
+        },
+        (false, UiStyle::Modern) => Palette {
+            bg: c(249, 249, 255),
+            surface_lowest: c(255, 255, 255),
+            surface_low: c(242, 243, 252),
+            panel: c(236, 237, 246),
+            surface_high: c(230, 232, 240),
+            surface_highest: c(225, 226, 235),
             editor: c(255, 255, 255),
-            border: c(217, 221, 229),
-            text: c(31, 36, 48),
-            weak: c(112, 120, 135),
-            accent: c(47, 111, 224),
-            accent_soft: a(47, 111, 224, 40),
-            ok: c(34, 150, 84),
-            warn: c(201, 130, 12),
-            err: c(206, 55, 55),
+            border: c(194, 198, 212),
+            text: c(25, 28, 34),
+            weak: c(80, 86, 100),
+            accent: c(0, 93, 184),
+            accent_soft: a(91, 156, 255, 44),
+            ok: c(21, 154, 98),
+            warn: c(195, 125, 0),
+            err: c(186, 26, 26),
             zebra: a(20, 30, 60, 8),
             hover: a(20, 30, 60, 16),
             grid_line: a(20, 30, 60, 22),
             cell_mod: a(255, 196, 60, 90),
-            cell_new: a(60, 190, 110, 80),
+            cell_new: a(52, 211, 153, 80),
             cell_del: a(235, 80, 80, 70),
-            header: c(232, 236, 243),
-            number: c(30, 90, 200),
-        }
+            header: c(230, 232, 240),
+            number: c(0, 93, 184),
+        },
+        (true, UiStyle::Aero) => Palette {
+            bg: c(8, 20, 37),
+            surface_lowest: c(4, 14, 31),
+            surface_low: c(13, 26, 46),
+            panel: c(20, 35, 58),
+            surface_high: c(30, 46, 72),
+            surface_highest: c(42, 58, 86),
+            editor: c(4, 14, 31),
+            border: c(62, 92, 132),
+            text: c(220, 232, 252),
+            weak: c(142, 160, 186),
+            accent: c(47, 164, 255),
+            accent_soft: a(47, 164, 255, 68),
+            ok: c(52, 211, 153),
+            warn: c(240, 168, 48),
+            err: c(255, 84, 73),
+            zebra: a(155, 202, 255, 10),
+            hover: a(47, 164, 255, 32),
+            grid_line: a(155, 202, 255, 20),
+            cell_mod: a(240, 168, 48, 55),
+            cell_new: a(52, 211, 153, 55),
+            cell_del: a(255, 84, 73, 55),
+            header: c(26, 42, 66),
+            number: c(155, 202, 255),
+        },
+        (false, UiStyle::Aero) => Palette {
+            bg: c(210, 232, 252),
+            surface_lowest: c(255, 255, 255),
+            surface_low: c(222, 238, 254),
+            panel: c(240, 247, 255),
+            surface_high: c(210, 228, 250),
+            surface_highest: c(192, 216, 246),
+            editor: c(255, 255, 255),
+            border: c(138, 172, 212),
+            text: c(17, 28, 45),
+            weak: c(58, 70, 86),
+            accent: c(0, 98, 160),
+            accent_soft: a(47, 164, 255, 64),
+            ok: c(16, 168, 118),
+            warn: c(205, 122, 0),
+            err: c(186, 26, 26),
+            zebra: a(17, 50, 95, 9),
+            hover: a(47, 164, 255, 28),
+            grid_line: a(17, 50, 95, 22),
+            cell_mod: a(255, 196, 60, 90),
+            cell_new: a(52, 211, 153, 80),
+            cell_del: a(235, 80, 80, 70),
+            header: c(216, 234, 255),
+            number: c(0, 98, 160),
+        },
     }
 }
 
+#[cfg(test)]
 pub fn apply(ctx: &egui::Context, dark: bool, size: f32) {
-    let p = pal(dark);
+    apply_style(ctx, dark, UiStyle::Modern, size);
+}
+
+pub fn apply_style(ctx: &egui::Context, dark: bool, style: UiStyle, size: f32) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("ui_style"), style));
+    let p = pal_for(dark, style);
     let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     v.panel_fill = p.bg;
-    v.window_fill = p.panel;
-    v.extreme_bg_color = p.editor;
+    v.window_fill = p.surface_low;
+    v.extreme_bg_color = p.surface_lowest;
+    v.text_edit_bg_color = Some(p.surface_lowest);
     v.faint_bg_color = p.zebra;
-    v.code_bg_color = p.toolbar;
-    v.window_stroke = Stroke::new(1.0, p.border);
-    v.window_corner_radius = CornerRadius::same(10);
+    v.code_bg_color = p.surface_lowest;
+    v.window_stroke = Stroke::new(if style == UiStyle::Aero { 1.5 } else { 1.0 }, if style == UiStyle::Aero { p.accent.gamma_multiply(0.5) } else { p.border });
+    v.window_corner_radius = CornerRadius::same(12);
     v.menu_corner_radius = CornerRadius::same(8);
-    v.window_shadow = Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(if dark { 120 } else { 50 }) };
-    v.popup_shadow = Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(if dark { 110 } else { 40 }) };
+    v.window_shadow = Shadow { offset: [0, 10], blur: 32, spread: 1, color: Color32::from_black_alpha(if dark { 165 } else { 55 }) };
+    v.popup_shadow = Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(if dark { 130 } else { 45 }) };
     v.hyperlink_color = p.accent;
     v.selection.bg_fill = p.accent_soft;
     v.selection.stroke = Stroke::new(1.0, p.accent);
@@ -102,15 +169,15 @@ pub fn apply(ctx: &egui::Context, dark: bool, size: f32) {
     }
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
     v.widgets.noninteractive.bg_fill = p.panel;
-    v.widgets.inactive.weak_bg_fill = p.toolbar;
-    v.widgets.inactive.bg_fill = p.toolbar;
+    v.widgets.inactive.weak_bg_fill = p.surface_high;
+    v.widgets.inactive.bg_fill = p.surface_high;
     v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
-    v.widgets.hovered.weak_bg_fill = p.hover;
-    v.widgets.hovered.bg_fill = p.hover;
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, p.accent);
+    v.widgets.hovered.weak_bg_fill = p.surface_highest;
+    v.widgets.hovered.bg_fill = p.surface_highest;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.2, p.accent);
     v.widgets.active.weak_bg_fill = p.accent_soft;
     v.widgets.active.bg_fill = p.accent_soft;
-    v.widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
+    v.widgets.active.bg_stroke = Stroke::new(1.5, p.accent);
     v.widgets.open.weak_bg_fill = p.accent_soft;
     ctx.set_visuals(v);
     ctx.all_styles_mut(|style| {
@@ -328,5 +395,20 @@ mod sql_palette_tests {
         assert_eq!(p.get(SqlCat::Table), Color32::from_rgb(0, 255, 0));
         assert_eq!(p.get(SqlCat::Keyword), default_sql_palette(true).get(SqlCat::Keyword));
         assert_eq!(sql_palette(&Default::default(), false), default_sql_palette(false));
+    }
+
+    #[test]
+    fn four_theme_palettes_are_distinct() {
+        let md = pal_for(true, UiStyle::Modern);
+        let ml = pal_for(false, UiStyle::Modern);
+        let ad = pal_for(true, UiStyle::Aero);
+        let al = pal_for(false, UiStyle::Aero);
+        assert_ne!(md.bg, ad.bg);
+        assert_ne!(ml.bg, al.bg);
+        assert_ne!(md.accent, ad.accent);
+        assert_ne!(md.bg, ml.bg);
+        assert_ne!(ad.bg, al.bg);
+        assert!(al.weak.r() < 80 && al.weak.g() < 90 && al.weak.b() < 100);
+        assert_ne!(al.surface_low, Color32::WHITE);
     }
 }

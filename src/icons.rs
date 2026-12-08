@@ -1,6 +1,411 @@
-//! Vector icons drawn with the painter (no emoji / icon fonts needed) and a few custom widgets.
-use crate::theme::pal;
+//! Vector icons drawn with the painter (no emoji / icon fonts needed) and the Stitch UI component kit.
+use crate::store::UiStyle;
+use crate::theme::{pal_for, Palette};
 use egui::{pos2, vec2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui};
+
+/// Active visual preset stored on the egui context by `theme::apply_style`.
+pub fn ui_style(ui: &Ui) -> UiStyle {
+    ui.ctx().data(|d| d.get_temp::<UiStyle>(egui::Id::new("ui_style")).unwrap_or(UiStyle::Modern))
+}
+
+/// Active palette matching both dark mode and the current `UiStyle`.
+pub fn current_pal(ui: &Ui) -> Palette {
+    pal_for(ui.visuals().dark_mode, ui_style(ui))
+}
+
+/// Paints a 4-stop Windows 7 / Frutiger Aero 50%-split vertical gradient mesh inside `rect` (inset by 1px to sit inside rounded borders).
+pub fn paint_vgrad_split(pt: &Painter, rect: Rect, c0: Color32, c49: Color32, c50: Color32, c100: Color32) {
+    let r = rect.shrink(1.0);
+    if r.width() <= 0.0 || r.height() <= 0.0 {
+        return;
+    }
+    let ym = r.top() + r.height() * 0.49;
+    let ym2 = r.top() + r.height() * 0.51;
+    let mut mesh = egui::Mesh::default();
+    let v = [
+        (pos2(r.left(), r.top()), c0),
+        (pos2(r.right(), r.top()), c0),
+        (pos2(r.left(), ym), c49),
+        (pos2(r.right(), ym), c49),
+        (pos2(r.left(), ym2), c50),
+        (pos2(r.right(), ym2), c50),
+        (pos2(r.left(), r.bottom()), c100),
+        (pos2(r.right(), r.bottom()), c100),
+    ];
+    for (pos, color) in v {
+        mesh.colored_vertex(pos, color);
+    }
+    for base in [0u32, 2, 4] {
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base + 1, base + 3, base + 2);
+    }
+    pt.add(Shape::mesh(mesh));
+}
+
+/// Paints the Frutiger Aero aurora stage glow orbs behind panels when `UiStyle::Aero` is active.
+pub fn paint_aero_stage(pt: &Painter, rect: Rect, dark: bool) {
+    let orbs: [(f32, f32, f32, Color32); 3] = if dark {
+        [
+            (0.14, 0.16, 260.0, Color32::from_rgba_unmultiplied(47, 164, 255, 22)),
+            (0.86, 0.18, 240.0, Color32::from_rgba_unmultiplied(16, 185, 129, 16)),
+            (0.76, 0.85, 250.0, Color32::from_rgba_unmultiplied(240, 168, 48, 14)),
+        ]
+    } else {
+        [
+            (0.12, 0.18, 260.0, Color32::from_rgba_unmultiplied(0, 180, 255, 28)),
+            (0.86, 0.14, 240.0, Color32::from_rgba_unmultiplied(52, 211, 153, 22)),
+            (0.74, 0.84, 250.0, Color32::from_rgba_unmultiplied(240, 168, 48, 18)),
+        ]
+    };
+    for (fx, fy, rad, col) in orbs {
+        let center = pos2(rect.left() + rect.width() * fx, rect.top() + rect.height() * fy);
+        for step in (1..=4).rev() {
+            let t = step as f32 / 4.0;
+            pt.circle_filled(center, rad * t, col.gamma_multiply(0.35 * (1.2 - t * 0.6)));
+        }
+    }
+}
+
+/// Stitch `.aero-glass-pill` toolbar group container.
+pub fn glass_pill(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let pl = current_pal(ui);
+    let aero = ui_style(ui) == UiStyle::Aero;
+    let dark = ui.visuals().dark_mode;
+    let fill = if aero {
+        if dark { Color32::from_rgba_unmultiplied(16, 33, 58, 225) } else { Color32::from_rgba_unmultiplied(240, 247, 255, 240) }
+    } else {
+        pl.panel
+    };
+    let border = if aero {
+        if dark { Color32::from_rgba_unmultiplied(125, 180, 240, 110) } else { Color32::from_rgba_unmultiplied(124, 162, 208, 200) }
+    } else {
+        pl.border
+    };
+    let resp = egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(egui::Margin::symmetric(5, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                add_contents(ui);
+            });
+        });
+    if aero {
+        let r = resp.response.rect;
+        let top_gloss = Rect::from_min_max(pos2(r.left() + 1.0, r.top() + 1.0), pos2(r.right() - 1.0, r.center().y));
+        ui.painter().rect_filled(top_gloss, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, Color32::from_rgba_unmultiplied(255, 255, 255, if dark { 20 } else { 72 }));
+        let spec = Color32::from_rgba_unmultiplied(255, 255, 255, if dark { 75 } else { 205 });
+        ui.painter().line_segment([pos2(r.left() + 6.0, r.top() + 1.0), pos2(r.right() - 6.0, r.top() + 1.0)], Stroke::new(1.0, spec));
+    }
+}
+
+/// Recessed segmented-control track (`surface_lowest` + 1px border).
+pub fn seg_track(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let pl = current_pal(ui);
+    egui::Frame::new()
+        .fill(pl.surface_lowest)
+        .stroke(Stroke::new(1.0, pl.border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::same(2))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                add_contents(ui);
+            });
+        });
+}
+
+/// Segment pill inside `seg_track` (optional custom active tint such as `pl.warn` for Manual/Production).
+pub fn seg_item(ui: &mut Ui, text: &str, active: bool, active_color: Option<Color32>) -> Response {
+    let pl = current_pal(ui);
+    let aero = ui_style(ui) == UiStyle::Aero;
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let g = ui.painter().layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 18.0, 22.0), Sense::click());
+    let pt = ui.painter();
+    let col = active_color.unwrap_or(pl.accent);
+    if active {
+        pt.rect_filled(rect, CornerRadius::same(4), col.gamma_multiply(0.22));
+        if aero {
+            let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.center().y));
+            pt.rect_filled(top, CornerRadius { nw: 4, ne: 4, sw: 0, se: 0 }, Color32::from_rgba_unmultiplied(255, 255, 255, 32));
+        }
+        pt.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0, col.gamma_multiply(0.65)), StrokeKind::Inside);
+    } else if resp.hovered() {
+        pt.rect_filled(rect, CornerRadius::same(4), pl.hover);
+    }
+    let fg = if active { col } else if resp.hovered() { pl.text } else { pl.weak };
+    pt.galley(pos2(rect.center().x - g.size().x * 0.5, rect.center().y - g.size().y * 0.5), g, fg);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Stitch secondary button (`surface_high` + `1px border`).
+pub fn secondary_btn(ui: &mut Ui, text: &str) -> Response {
+    let pl = current_pal(ui);
+    let aero = ui_style(ui) == UiStyle::Aero;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let g = ui.painter().layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 30.0), Sense::click());
+    let pt = ui.painter();
+    let bg = if resp.hovered() { pl.surface_highest } else { pl.surface_high };
+    pt.rect_filled(rect, CornerRadius::same(6), bg);
+    if aero {
+        let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.center().y));
+        pt.rect_filled(top, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, Color32::from_rgba_unmultiplied(255, 255, 255, if ui.visuals().dark_mode { 22 } else { 110 }));
+    }
+    pt.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, if resp.hovered() { pl.accent } else { pl.border }), StrokeKind::Inside);
+    pt.galley(pos2(rect.center().x - g.size().x * 0.5, rect.center().y - g.size().y * 0.5), g, pl.text);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Stitch rounded pill toggle switch (`42x22`).
+pub fn toggle_switch(ui: &mut Ui, on: &mut bool) -> Response {
+    let pl = current_pal(ui);
+    let aero = ui_style(ui) == UiStyle::Aero;
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(42.0, 22.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let t = ui.ctx().animate_bool(resp.id, *on);
+    let pt = ui.painter();
+    let track_bg = if *on { pl.accent } else { pl.surface_highest };
+    pt.rect_filled(rect, CornerRadius::same(11), track_bg);
+    if aero && *on {
+        let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.center().y));
+        pt.rect_filled(top, CornerRadius { nw: 11, ne: 11, sw: 0, se: 0 }, Color32::from_rgba_unmultiplied(255, 255, 255, 55));
+    }
+    pt.rect_stroke(rect, CornerRadius::same(11), Stroke::new(1.0, if *on { pl.accent } else { pl.border }), StrokeKind::Inside);
+    let cx = egui::lerp((rect.left() + 11.0)..=(rect.right() - 11.0), t);
+    let thumb_col = if *on { Color32::WHITE } else { pl.weak };
+    pt.circle_filled(pos2(cx, rect.center().y), 8.0, thumb_col);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Stitch horizontal top tab with bottom `2.5px` accent underline when active.
+pub fn underline_tab(ui: &mut Ui, icon: Icon, text: &str, active: bool) -> Response {
+    let pl = current_pal(ui);
+    let isz = icon_size(ui) - 1.0;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let g = ui.painter().layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER);
+    let w = 14.0 * 2.0 + isz + 7.0 + g.size().x;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+    let pt = ui.painter();
+    if resp.hovered() && !active {
+        pt.rect_filled(rect, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, pl.hover);
+    }
+    let fg = if active { pl.text } else if resp.hovered() { pl.text } else { pl.weak };
+    let ic = if active { pl.accent } else { fg };
+    let irect = Rect::from_min_size(pos2(rect.left() + 14.0, rect.center().y - isz * 0.5), vec2(isz, isz));
+    paint(pt, irect, icon, ic);
+    pt.galley(pos2(irect.right() + 7.0, rect.center().y - g.size().y * 0.5), g, fg);
+    if active {
+        let bar = Rect::from_min_max(pos2(rect.left() + 4.0, rect.bottom() - 2.5), pos2(rect.right() - 4.0, rect.bottom()));
+        pt.rect_filled(bar, CornerRadius::same(1), pl.accent);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Stitch 2-column selectable Aesthetic Preset card (`Modern Clean` vs `Glass / Frutiger Aero`).
+pub fn preset_card(ui: &mut Ui, title: &str, desc: &str, selected: bool, aero_preview: bool, width: f32) -> Response {
+    let pl = current_pal(ui);
+    let fill = if selected { pl.surface_high } else { pl.surface_low };
+    let border = if selected { Stroke::new(2.0, pl.accent) } else { Stroke::new(1.0, pl.border) };
+    let inner = egui::Frame::new()
+        .fill(fill)
+        .stroke(border)
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width((width - 28.0).max(160.0));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).strong().color(pl.text));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (cr, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                    if selected {
+                        ui.painter().circle_filled(cr.center(), 7.5, pl.accent);
+                        paint(ui.painter(), cr.shrink(3.0), Icon::Check, Color32::WHITE);
+                    } else {
+                        ui.painter().circle_stroke(cr.center(), 7.0, Stroke::new(1.3, pl.weak));
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            // Mini visual preview swatch bar
+            let (sw, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+            if aero_preview {
+                paint_vgrad_split(
+                    ui.painter(),
+                    sw,
+                    Color32::from_rgb(152, 217, 255),
+                    Color32::from_rgb(79, 180, 255),
+                    Color32::from_rgb(36, 138, 235),
+                    Color32::from_rgb(72, 175, 255),
+                );
+                ui.painter().rect_stroke(sw, CornerRadius::same(4), Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 140)), StrokeKind::Inside);
+            } else {
+                ui.painter().rect_filled(sw, CornerRadius::same(4), pl.surface_lowest);
+                let pill = Rect::from_min_size(pos2(sw.left() + 4.0, sw.top() + 3.0), vec2(44.0, 12.0));
+                ui.painter().rect_filled(pill, CornerRadius::same(3), Color32::from_rgb(91, 156, 255));
+                let pill2 = Rect::from_min_size(pos2(sw.left() + 54.0, sw.top() + 3.0), vec2(32.0, 12.0));
+                ui.painter().rect_filled(pill2, CornerRadius::same(3), Color32::from_rgb(240, 168, 48));
+                ui.painter().rect_stroke(sw, CornerRadius::same(4), Stroke::new(1.0, pl.border), StrokeKind::Inside);
+            }
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(desc).small().color(pl.weak)).wrap());
+        });
+    let resp = ui.interact(inner.response.rect, ui.id().with(title), Sense::click());
+    if resp.hovered() && !selected {
+        ui.painter().rect_stroke(inner.response.rect, CornerRadius::same(10), Stroke::new(1.2, pl.accent.gamma_multiply(0.6)), StrokeKind::Inside);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Selectable tile for Database Engine (`New Connection`) and Output Format (`Export Data`).
+pub fn selectable_tile(ui: &mut Ui, badge: Option<&crate::db::BadgeStyle>, icon: Option<Icon>, label: &str, selected: bool, size: egui::Vec2) -> Response {
+    let pl = current_pal(ui);
+    let aero = ui_style(ui) == UiStyle::Aero;
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let pt = ui.painter();
+    let fill = if selected {
+        pl.accent.gamma_multiply(0.18)
+    } else if resp.hovered() {
+        pl.surface_high
+    } else {
+        pl.surface_low
+    };
+    pt.rect_filled(rect, CornerRadius::same(7), fill);
+    if aero && selected {
+        let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.center().y));
+        pt.rect_filled(top, CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, Color32::from_rgba_unmultiplied(255, 255, 255, 34));
+    }
+    let stroke = if selected {
+        Stroke::new(2.0, pl.accent)
+    } else if resp.hovered() {
+        Stroke::new(1.0, pl.accent.gamma_multiply(0.6))
+    } else {
+        Stroke::new(1.0, pl.border)
+    };
+    pt.rect_stroke(rect, CornerRadius::same(7), stroke, StrokeKind::Inside);
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let g = pt.layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER);
+    if let Some(bs) = badge {
+        let br = Rect::from_center_size(pos2(rect.center().x, rect.top() + 15.0), vec2(28.0, 17.0));
+        conn_badge(pt, br, bs);
+        pt.galley(pos2(rect.center().x - g.size().x * 0.5, rect.bottom() - g.size().y - 6.0), g, if selected { pl.text } else { pl.weak });
+    } else if let Some(ic) = icon {
+        let isz = 14.0;
+        let total_w = isz + 6.0 + g.size().x;
+        let x0 = rect.center().x - total_w * 0.5;
+        paint(pt, Rect::from_min_size(pos2(x0, rect.center().y - isz * 0.5), vec2(isz, isz)), ic, if selected { pl.accent } else { pl.weak });
+        pt.galley(pos2(x0 + isz + 6.0, rect.center().y - g.size().y * 0.5), g, if selected { pl.text } else { pl.weak });
+    } else {
+        pt.galley(pos2(rect.center().x - g.size().x * 0.5, rect.center().y - g.size().y * 0.5), g, if selected { pl.text } else { pl.weak });
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Stitch setting row inside a section card: bold label + muted description on left, right-aligned control on right.
+pub fn setting_row(ui: &mut Ui, title: &str, desc: &str, divider: bool, add_control: impl FnOnce(&mut Ui)) {
+    let pl = current_pal(ui);
+    if divider {
+        ui.add_space(4.0);
+        let r = ui.available_rect_before_wrap();
+        ui.painter().line_segment([pos2(r.left(), r.top()), pos2(r.right(), r.top())], Stroke::new(1.0, pl.border.gamma_multiply(0.55)));
+        ui.add_space(6.0);
+    }
+    ui.horizontal(|ui| {
+        let avail = ui.available_width();
+        let left_w = (avail * 0.58).max(160.0);
+        ui.vertical(|ui| {
+            ui.set_max_width(left_w);
+            ui.label(RichText::new(title).strong().color(pl.text));
+            if !desc.is_empty() {
+                ui.add(egui::Label::new(RichText::new(desc).small().color(pl.weak)).wrap());
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            add_control(ui);
+        });
+    });
+}
+
+/// Elevated Stitch section card with header title, optional right subtitle, bottom header divider, and Aero liquid-glass specular edge.
+pub fn section_card_header(ui: &mut Ui, title: &str, subtitle: &str, add_contents: impl FnOnce(&mut Ui)) {
+    let pl = current_pal(ui);
+    let aero = ui_style(ui) == UiStyle::Aero;
+    let dark = ui.visuals().dark_mode;
+    let border = if aero {
+        if dark { Color32::from_rgba_unmultiplied(155, 202, 255, 78) } else { Color32::from_rgba_unmultiplied(255, 255, 255, 215) }
+    } else {
+        pl.border
+    };
+    let resp = egui::Frame::new()
+        .fill(pl.panel)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !title.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(title).size(14.5).strong().color(pl.text));
+                    if !subtitle.is_empty() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(subtitle).small().color(pl.weak));
+                        });
+                    }
+                });
+                ui.add_space(4.0);
+                let r = ui.available_rect_before_wrap();
+                ui.painter().line_segment([pos2(r.left(), r.top()), pos2(r.right(), r.top())], Stroke::new(1.0, pl.border.gamma_multiply(0.7)));
+                ui.add_space(8.0);
+            }
+            add_contents(ui);
+        });
+    if aero {
+        let r = resp.response.rect;
+        let highlight = Color32::from_rgba_unmultiplied(255, 255, 255, if dark { 55 } else { 210 });
+        ui.painter().line_segment([pos2(r.left() + 10.0, r.top() + 1.0), pos2(r.right() - 10.0, r.top() + 1.0)], Stroke::new(1.0, highlight));
+    }
+}
+
+/// Section card container used across Preferences, Connection, Export and other dialogs.
+pub fn section_card(ui: &mut Ui, title: &str, add_contents: impl FnOnce(&mut Ui)) {
+    section_card_header(ui, title, "", add_contents);
+}
+
+/// Stitch modal footer bar with hint/status on left, action buttons on right, and a subtle corner resize grip.
+pub fn modal_footer(ui: &mut Ui, hint: &str, add_right_buttons: impl FnOnce(&mut Ui)) {
+    let pl = current_pal(ui);
+    ui.add_space(4.0);
+    egui::Frame::new()
+        .fill(pl.panel)
+        .stroke(Stroke::new(1.0, pl.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Subtle resize grip cue at far right
+                let (gr, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
+                let pt = ui.painter();
+                for d in [3.0f32, 7.0] {
+                    pt.line_segment([pos2(gr.right() - d, gr.bottom()), pos2(gr.right(), gr.bottom() - d)], Stroke::new(1.2, pl.weak.gamma_multiply(0.75)));
+                }
+                ui.add_space(4.0);
+                add_right_buttons(ui);
+                let rem_w = ui.available_width();
+                if !hint.is_empty() && rem_w > 24.0 {
+                    ui.allocate_ui_with_layout(vec2(rem_w, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(hint).small().color(pl.weak)).truncate());
+                    });
+                }
+            });
+        });
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
@@ -369,24 +774,42 @@ pub fn primary(ui: &mut Ui, icon: Icon, text: &str) -> Response {
 }
 
 fn styled_button(ui: &mut Ui, icon: Icon, text: &str, primary: bool) -> Response {
-    let pl = pal(ui.visuals().dark_mode);
+    let pl = current_pal(ui);
+    let aero = ui_style(ui) == UiStyle::Aero;
     let enabled = ui.is_enabled();
     let isz = icon_size(ui);
     let font = egui::TextStyle::Button.resolve(ui.style());
     let galley = if text.is_empty() { None } else { Some(ui.painter().layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER)) };
-    let pad = 8.0;
+    let pad = if primary { 11.0 } else { 8.0 };
     let w = pad * 2.0 + isz + galley.as_ref().map(|g| g.size().x + 6.0).unwrap_or(0.0);
-    let h = 28.0;
+    let h = if primary { 30.0 } else { 28.0 };
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), if enabled { Sense::click() } else { Sense::hover() });
     let hovered = resp.hovered() && enabled;
     let (bg, fg) = if primary {
-        let bg = if hovered { pl.accent.gamma_multiply(1.15) } else { pl.accent };
-        (bg, Color32::WHITE)
+        let bg = if hovered { pl.accent.gamma_multiply(1.12) } else { pl.accent };
+        let fg = if aero || !ui.visuals().dark_mode { Color32::WHITE } else { Color32::from_rgb(0, 27, 62) };
+        (bg, fg)
     } else {
-        (if hovered { pl.hover } else { Color32::TRANSPARENT }, if enabled { pl.text } else { pl.weak.gamma_multiply(0.7) })
+        let dis_fg = Color32::from_rgba_unmultiplied(pl.weak.r(), pl.weak.g(), pl.weak.b(), 175);
+        (if hovered { pl.surface_high } else { Color32::TRANSPARENT }, if enabled { pl.text } else { dis_fg })
     };
     let pt = ui.painter();
-    pt.rect_filled(rect, CornerRadius::same(6), if enabled || !primary { bg } else { pl.weak.gamma_multiply(0.4) });
+    if aero && primary && enabled {
+        // Outer soft sky glow
+        pt.rect_filled(rect.expand(2.0), CornerRadius::same(8), Color32::from_rgba_unmultiplied(47, 164, 255, if hovered { 68 } else { 38 }));
+        pt.rect_filled(rect, CornerRadius::same(6), Color32::from_rgb(18, 120, 216));
+        let (t1, t2, b1, b2) = if hovered {
+            (Color32::from_rgb(86, 180, 255), Color32::from_rgb(38, 142, 236), Color32::from_rgb(18, 120, 218), Color32::from_rgb(48, 156, 248))
+        } else {
+            (Color32::from_rgb(66, 166, 250), Color32::from_rgb(24, 128, 224), Color32::from_rgb(10, 106, 204), Color32::from_rgb(32, 142, 238))
+        };
+        paint_vgrad_split(pt, rect, t1, t2, b1, b2);
+        let edge = if ui.visuals().dark_mode { Color32::from_rgba_unmultiplied(155, 202, 255, 190) } else { Color32::from_rgb(10, 88, 168) };
+        pt.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, edge), StrokeKind::Inside);
+        pt.line_segment([pos2(rect.left() + 6.0, rect.top() + 1.5), pos2(rect.right() - 6.0, rect.top() + 1.5)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 155)));
+    } else {
+        pt.rect_filled(rect, CornerRadius::same(6), if enabled || !primary { bg } else { pl.weak.gamma_multiply(0.35) });
+    }
     if resp.is_pointer_button_down_on() && enabled {
         pt.rect_filled(rect, CornerRadius::same(6), pl.accent_soft);
     }
@@ -416,16 +839,21 @@ pub fn icon_color(icon: Icon, pl: &crate::theme::Palette, fallback: Color32) -> 
 
 /// Segmented-control style toggle button.
 pub fn segment(ui: &mut Ui, icon: Icon, text: &str, active: bool) -> Response {
-    let pl = pal(ui.visuals().dark_mode);
+    let pl = current_pal(ui);
+    let aero = ui_style(ui) == UiStyle::Aero;
     let isz = icon_size(ui) - 2.0;
     let font = egui::TextStyle::Button.resolve(ui.style());
     let g = ui.painter().layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER);
     let w = 10.0 * 2.0 + isz + g.size().x + 6.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
     let pt = ui.painter();
-    let bg = if active { pl.accent_soft } else if resp.hovered() { pl.hover } else { Color32::TRANSPARENT };
+    let bg = if active { pl.accent_soft } else if resp.hovered() { pl.surface_high } else { Color32::TRANSPARENT };
     pt.rect_filled(rect, CornerRadius::same(6), bg);
     if active {
+        if aero {
+            let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.center().y));
+            pt.rect_filled(top, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, Color32::from_rgba_unmultiplied(255, 255, 255, 36));
+        }
         pt.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, pl.accent), StrokeKind::Inside);
     }
     let col = if active { pl.accent } else { pl.text };
@@ -442,27 +870,24 @@ pub enum Lead<'a> {
 }
 
 pub fn tree_row(ui: &mut Ui, lead: Lead, dot: Option<Color32>, text: RichText, suffix: &str, selected: bool, tint: Option<Color32>) -> Response {
-    let pl = pal(ui.visuals().dark_mode);
+    let pl = current_pal(ui);
     let isz = icon_size(ui) - 1.0;
     let font = egui::TextStyle::Body.resolve(ui.style());
     let g = ui.painter().layout_no_wrap(text.text().to_string(), font.clone(), Color32::PLACEHOLDER);
     let gs = if suffix.is_empty() { None } else { Some(ui.painter().layout_no_wrap(suffix.to_string(), egui::TextStyle::Small.resolve(ui.style()), Color32::PLACEHOLDER)) };
-    let w = (isz + 18.0 + g.size().x + gs.as_ref().map(|s| s.size().x + 8.0).unwrap_or(0.0) + 12.0).max(60.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click_and_drag());
+    let w = (isz + 20.0 + g.size().x + gs.as_ref().map(|s| s.size().x + 10.0).unwrap_or(0.0) + 14.0).max(60.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click_and_drag());
     let pt = ui.painter();
     if let Some(t) = tint {
-        pt.rect_filled(rect, CornerRadius::same(5), t);
+        pt.rect_filled(rect, CornerRadius::same(6), t);
     }
     if selected {
-        pt.rect_filled(rect, CornerRadius::same(5), pl.accent_soft);
+        pt.rect_filled(rect, CornerRadius::same(6), pl.accent.gamma_multiply(0.16));
+        pt.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0, pl.accent.gamma_multiply(0.45)), StrokeKind::Inside);
     } else if resp.hovered() {
-        pt.rect_filled(rect, CornerRadius::same(5), pl.hover);
+        pt.rect_filled(rect, CornerRadius::same(6), pl.surface_high);
     }
-    let mut x0 = rect.left() + 4.0;
-    if let Some(d) = dot {
-        pt.circle_filled(pos2(x0 + 3.0, rect.center().y), 3.0, d);
-        x0 += 10.0;
-    }
+    let mut x0 = rect.left() + 6.0;
     let irect = match lead {
         Lead::Icon(icon, col) => {
             let r = Rect::from_min_size(pos2(x0, rect.center().y - isz / 2.0), vec2(isz, isz));
@@ -470,44 +895,56 @@ pub fn tree_row(ui: &mut Ui, lead: Lead, dot: Option<Color32>, text: RichText, s
             r
         }
         Lead::Conn(style) => {
-            let r = Rect::from_min_size(pos2(x0, rect.center().y - isz / 2.0), vec2(isz + 6.0, isz));
+            let r = Rect::from_min_size(pos2(x0, rect.center().y - isz / 2.0), vec2(isz + 8.0, isz));
             conn_badge(pt, r, style);
             r
         }
     };
+    x0 = irect.right() + 7.0;
     let tc = if tint.is_some() { Color32::from_rgb(35, 38, 45) } else { pl.text };
-    pt.galley(pos2(irect.right() + 6.0, rect.center().y - g.size().y / 2.0), g.clone(), tc);
+    pt.galley(pos2(x0, rect.center().y - g.size().y / 2.0), g.clone(), tc);
+    let mut rx = x0 + g.size().x + 8.0;
     if let Some(s) = gs {
-        pt.galley(pos2(irect.right() + 6.0 + g.size().x + 8.0, rect.center().y - s.size().y / 2.0), s, pl.weak);
+        pt.galley(pos2(rx, rect.center().y - s.size().y / 2.0), s.clone(), pl.weak);
+        rx += s.size().x + 8.0;
+    }
+    if let Some(d) = dot {
+        pt.circle_filled(pos2(rx + 3.0, rect.center().y), 3.5, d);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// An editor tab; returns (select response, close clicked).
 pub fn tab_item(ui: &mut Ui, icon: Icon, title: &str, active: bool, dirty: bool) -> (Response, bool) {
-    let pl = pal(ui.visuals().dark_mode);
+    let pl = current_pal(ui);
     let isz = icon_size(ui) - 1.0;
     let font = egui::TextStyle::Body.resolve(ui.style());
     let g = ui.painter().layout_no_wrap(title.to_string(), font, Color32::PLACEHOLDER);
-    let w = 12.0 + isz + 6.0 + g.size().x + 10.0 + 16.0 + 8.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
-    let close_rect = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), vec2(16.0, 16.0));
+    let dirty_extra = if dirty { 10.0 } else { 0.0 };
+    let w = 12.0 + isz + 6.0 + g.size().x + dirty_extra + 10.0 + 16.0 + 8.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    let close_rect = Rect::from_center_size(pos2(rect.right() - 14.0, rect.center().y), vec2(16.0, 16.0));
     let close_resp = ui.interact(close_rect, resp.id.with("close"), Sense::click());
     let pt = ui.painter();
-    let bg = if active { pl.editor } else if resp.hovered() { pl.hover } else { Color32::TRANSPARENT };
-    pt.rect_filled(rect, CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, bg);
+    let cr = CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 };
+    let bg = if active { pl.surface_lowest } else if resp.hovered() { pl.panel } else { Color32::TRANSPARENT };
+    pt.rect_filled(rect, cr, bg);
     if active {
-        pt.rect_filled(Rect::from_min_size(rect.left_top(), vec2(rect.width(), 2.5)), CornerRadius::ZERO, pl.accent);
+        pt.line_segment([rect.left_bottom(), rect.left_top()], Stroke::new(1.0, pl.border));
+        pt.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.0, pl.border));
+        pt.rect_filled(Rect::from_min_size(rect.left_top(), vec2(rect.width(), 2.5)), CornerRadius { nw: 7, ne: 7, sw: 0, se: 0 }, pl.accent);
     }
     let col = if active { pl.text } else { pl.weak };
-    let irect = Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - isz / 2.0), vec2(isz, isz));
+    let irect = Rect::from_min_size(pos2(rect.left() + 11.0, rect.center().y - isz / 2.0), vec2(isz, isz));
     paint(pt, irect, icon, if active { icon_color(icon, &pl, col) } else { col });
-    pt.galley(pos2(irect.right() + 6.0, rect.center().y - g.size().y / 2.0), g, col);
-    if dirty && !close_resp.hovered() {
-        pt.circle_filled(close_rect.center(), 3.5, pl.warn);
-    } else if resp.hovered() || active || close_resp.hovered() {
+    pt.galley(pos2(irect.right() + 6.0, rect.center().y - g.size().y / 2.0), g.clone(), col);
+    if dirty {
+        let star = pt.layout_no_wrap("*".into(), FontId::monospace(14.0), pl.warn);
+        pt.galley(pos2(irect.right() + 8.0 + g.size().x, rect.center().y - star.size().y * 0.5), star, pl.warn);
+    }
+    if resp.hovered() || active || close_resp.hovered() {
         if close_resp.hovered() {
-            pt.rect_filled(close_rect, CornerRadius::same(4), pl.hover);
+            pt.rect_filled(close_rect, CornerRadius::same(4), pl.surface_high);
         }
         paint(pt, close_rect.shrink(3.5), Icon::Cross, if close_resp.hovered() { pl.text } else { pl.weak });
     }
@@ -518,8 +955,8 @@ pub fn tab_item(ui: &mut Ui, icon: Icon, title: &str, active: bool, dirty: bool)
 
 /// Thin section title for panels.
 pub fn section(ui: &mut Ui, text: &str) {
-    let pl = pal(ui.visuals().dark_mode);
-    ui.label(RichText::new(text.to_uppercase()).small().strong().color(pl.weak));
+    let pl = current_pal(ui);
+    ui.label(RichText::new(text).strong().color(pl.text));
 }
 
 /// A chip (rounded label) such as "somente leitura".
@@ -530,7 +967,8 @@ pub fn chip(ui: &mut Ui, icon: Option<Icon>, text: &str, color: Color32) {
     let w = 16.0 + g.size().x + if icon.is_some() { isz + 4.0 } else { 0.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
     let pt = ui.painter();
-    pt.rect_filled(rect, CornerRadius::same(11), color.gamma_multiply(0.16));
+    pt.rect_filled(rect, CornerRadius::same(11), color.gamma_multiply(0.18));
+    pt.rect_stroke(rect, CornerRadius::same(11), Stroke::new(1.0, color.gamma_multiply(0.45)), StrokeKind::Inside);
     let mut x = rect.left() + 8.0;
     if let Some(i) = icon {
         paint(pt, Rect::from_min_size(pos2(x, rect.center().y - isz / 2.0), vec2(isz, isz)), i, color);
@@ -581,5 +1019,23 @@ mod tests {
             }
             assert_eq!(cur, CursorIcon::PointingHand, "button kind {}", what);
         }
+    }
+
+    #[test]
+    fn modal_footer_hint_never_overlaps_buttons() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, true, 14.0);
+        let mut btn_left = f32::MAX;
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 200.0))), time: Some(0.1), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            ui.set_width(520.0);
+            modal_footer(ui, "Texto de ajuda bem longo que antes invadia o espaco dos botoes na barra inferior", |ui| {
+                let r1 = primary(ui, Icon::Play, "Executar consulta (Ctrl+Enter)");
+                let r2 = secondary_btn(ui, "Cancelar (Esc)");
+                btn_left = r1.rect.left().min(r2.rect.left());
+            });
+        });
+        out.textures_delta.clear();
+        assert!(btn_left > 100.0 && btn_left < 520.0, "buttons positioned cleanly on right: {btn_left}");
     }
 }

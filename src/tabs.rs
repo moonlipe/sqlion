@@ -4,7 +4,7 @@ use crate::db::*;
 use crate::editing;
 use crate::grid::{self, EditSource, GridAction, GridState, RowState, ViewMode};
 use crate::icons::{self, Icon};
-use crate::theme::{pal, SqlCat, SqlPalette};
+use crate::theme::{SqlCat, SqlPalette};
 use crate::sqltext::{self, Tok};
 use egui::text::{CCursor, CCursorRange, LayoutJob};
 use egui::{Color32, FontId, RichText, Sense, TextFormat, Ui};
@@ -799,7 +799,7 @@ impl SqlTab {
     }
 
     fn show_editor(&mut self, ui: &mut Ui, sh: &mut Shared, dark: bool, tab_id: u64) {
-        let size = sh.store.prefs.font_size;
+        let size = sh.store.prefs.effective_editor_font_size();
         if let Some((gen, at)) = self.ac_wait {
             if self.cursor.0 != at || self.cursor.0 != self.cursor.1 {
                 self.ac_wait = None;
@@ -911,15 +911,43 @@ impl SqlTab {
             if std::mem::take(&mut self.focus_editor) {
                 ui.memory_mut(|m| m.request_focus(id));
             }
+            let pl = crate::icons::current_pal(ui);
+            let bg_idx = ui.painter().add(egui::Shape::Noop);
+            let hl_idx = ui.painter().add(egui::Shape::Noop);
             let out = egui::TextEdit::multiline(&mut self.text)
                 .id(id)
                 .font(egui::TextStyle::Monospace)
                 .code_editor()
+                .background_color(Color32::TRANSPARENT)
                 .desired_width(f32::INFINITY)
                 .desired_rows(((editor_h / (size + 4.0)) as usize).max(4))
                 .hint_text("Digite SQL aqui… (Ctrl+Enter executa a instrução, Alt+X executa o script)")
                 .layouter(&mut layouter)
                 .show(ui);
+            ui.painter().set(
+                bg_idx,
+                egui::Shape::rect_filled(out.response.rect, egui::CornerRadius::same(6), pl.editor),
+            );
+            let cur_idx: usize = out.cursor_range.map(|r| r.primary.index.into()).unwrap_or(self.cursor.0);
+            let caret = out.galley.pos_from_cursor(CCursor::new(cur_idx));
+            let line_rect = egui::Rect::from_min_max(
+                egui::pos2(out.response.rect.left() + 1.0, (out.galley_pos.y + caret.top()).floor()),
+                egui::pos2(out.response.rect.right() - 1.0, (out.galley_pos.y + caret.bottom()).ceil()),
+            )
+            .intersect(out.response.rect.shrink(1.0));
+            if line_rect.is_positive() {
+                let aero = crate::icons::ui_style(ui) == crate::store::UiStyle::Aero;
+                let line_bg = match (dark, aero) {
+                    (true, false) => Color32::from_rgba_unmultiplied(255, 255, 255, 10),
+                    (false, false) => Color32::from_rgba_unmultiplied(20, 30, 50, 10),
+                    (true, true) => Color32::from_rgba_unmultiplied(110, 175, 255, 14),
+                    (false, true) => Color32::from_rgba_unmultiplied(47, 140, 235, 12),
+                };
+                ui.painter().set(
+                    hl_idx,
+                    egui::Shape::rect_filled(line_rect, egui::CornerRadius::ZERO, line_bg),
+                );
+            }
             if out.response.changed() {
                 self.dirty = true;
                 // proposals pop up by themselves after a dot or two letters (ENABLE_AUTO_ACTIVATION = true, delay 0)
@@ -1019,7 +1047,7 @@ impl SqlTab {
     }
 
     fn show_results(&mut self, ui: &mut Ui, sh: &mut Shared) {
-        let pl = pal(ui.visuals().dark_mode);
+        let pl = crate::icons::current_pal(ui);
         let mut cancel_clicked = false;
         // result tab strip
         ui.horizontal(|ui| {
@@ -1118,6 +1146,10 @@ impl SqlTab {
                         Some(editing::BarEvent::Cancel) => do_cancel = true,
                         None => {}
                     }
+                    ui.add_space(4.0);
+                    let r_sep = ui.available_rect_before_wrap();
+                    ui.painter().line_segment([egui::pos2(r_sep.left(), r_sep.top()), egui::pos2(r_sep.right(), r_sep.top())], egui::Stroke::new(1.0, pl.border));
+                    ui.add_space(4.0);
                     if self.confirm_save == Some(i) {
                         let mut yes = false;
                         let mut back = false;
@@ -1526,7 +1558,7 @@ impl TableTab {
     }
 
     pub fn show(&mut self, ui: &mut Ui, sh: &mut Shared, tab_id: u64) {
-        let pl = pal(ui.visuals().dark_mode);
+        let pl = crate::icons::current_pal(ui);
         self.poll(sh);
         if self.meta_pending && self.error.is_none() && self.job.is_none() {
             // a tab restored from the last session connects only now that it is shown
@@ -1577,7 +1609,7 @@ impl TableTab {
     }
 
     fn show_props(&self, ui: &mut Ui) {
-        let pl = pal(ui.visuals().dark_mode);
+        let pl = crate::icons::current_pal(ui);
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             icons::section(ui, "Colunas");
             egui::Grid::new("cols_grid").striped(true).num_columns(6).spacing([22.0, 6.0]).show(ui, |ui| {
@@ -1627,7 +1659,7 @@ impl TableTab {
     }
 
     fn show_data(&mut self, ui: &mut Ui, sh: &mut Shared) {
-        let pl = pal(ui.visuals().dark_mode);
+        let pl = crate::icons::current_pal(ui);
         if !self.loaded && self.job.is_none() && self.error.is_none() {
             self.reload(sh);
         }
@@ -1832,6 +1864,8 @@ pub struct ErTab {
     pub boxes: Vec<ErBox>,
     pub edges: Vec<ErEdge>,
     pub pan: egui::Vec2,
+    pub zoom: f32,
+    pub filter: String,
     pub focus: Option<String>,
     /// restored from the last session: the diagram is built when the tab is first shown
     pub pending: bool,
@@ -1841,6 +1875,55 @@ pub struct ErTab {
 impl ErTab {
     pub fn title(&self, sh: &Shared) -> String {
         format!("{}{}", sh.conn_name(&self.conn), self.focus.as_ref().map(|f| format!(" — {}", f)).unwrap_or_default())
+    }
+
+    pub fn auto_layout(&mut self) {
+        let n = self.boxes.len().max(1);
+        let per_row = ((n as f32).sqrt().ceil() as usize).max(1);
+        let mut col_y = vec![0.0f32; per_row];
+        for (i, b) in self.boxes.iter_mut().enumerate() {
+            let c = i % per_row;
+            let h = 28.0 + b.cols.len() as f32 * 18.0;
+            b.pos = egui::vec2(30.0 + c as f32 * 280.0, 30.0 + col_y[c]);
+            col_y[c] += h + 50.0;
+        }
+    }
+
+    pub fn visible_indices(&self) -> Vec<usize> {
+        let q = self.filter.trim().to_lowercase();
+        if q.is_empty() {
+            return (0..self.boxes.len()).collect();
+        }
+        self.boxes.iter().enumerate().filter(|(_, b)| b.name.to_lowercase().contains(&q)).map(|(i, _)| i).collect()
+    }
+
+    pub fn fit_to_screen(&mut self, rect: egui::Rect) {
+        let vis = self.visible_indices();
+        if vis.is_empty() || rect.width() <= 1.0 || rect.height() <= 1.0 {
+            self.zoom = 1.0;
+            self.pan = egui::Vec2::ZERO;
+            return;
+        }
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for i in vis {
+            let b = &self.boxes[i];
+            let h = 28.0 + b.cols.len() as f32 * 18.0;
+            min_x = min_x.min(b.pos.x);
+            min_y = min_y.min(b.pos.y);
+            max_x = max_x.max(b.pos.x + 220.0);
+            max_y = max_y.max(b.pos.y + h);
+        }
+        let cw = (max_x - min_x).max(1.0);
+        let ch = (max_y - min_y).max(1.0);
+        let pad = 60.0;
+        let zx = (rect.width() - pad) / cw;
+        let zy = (rect.height() - pad) / ch;
+        self.zoom = zx.min(zy).clamp(0.35, 2.5);
+        let center_world = egui::vec2((min_x + max_x) * 0.5, (min_y + max_y) * 0.5);
+        self.pan = rect.size() * 0.5 - center_world * self.zoom;
     }
 
     pub fn build(sh: &mut Shared, conn: &str, schema: &str, focus: Option<&str>) -> ErTab {
@@ -1882,12 +1965,12 @@ impl ErTab {
                 }
             }
         }
-        ErTab { conn: conn.into(), schema: schema.into(), boxes, edges, pan: egui::vec2(0.0, 0.0), focus: focus.map(|s| s.to_string()), pending: false, error: None }
+        ErTab { conn: conn.into(), schema: schema.into(), boxes, edges, pan: egui::vec2(0.0, 0.0), zoom: 1.0, filter: String::new(), focus: focus.map(|s| s.to_string()), pending: false, error: None }
     }
 
     /// A diagram tab that does not touch the connection until it is shown.
     pub fn restored(conn: &str, schema: &str, focus: Option<&str>) -> ErTab {
-        ErTab { conn: conn.into(), schema: schema.into(), boxes: vec![], edges: vec![], pan: egui::vec2(0.0, 0.0), focus: focus.map(|s| s.to_string()), pending: true, error: None }
+        ErTab { conn: conn.into(), schema: schema.into(), boxes: vec![], edges: vec![], pan: egui::vec2(0.0, 0.0), zoom: 1.0, filter: String::new(), focus: focus.map(|s| s.to_string()), pending: true, error: None }
     }
 
     pub fn show(&mut self, ui: &mut Ui, sh: &mut Shared, tab_id: u64) {
@@ -1908,76 +1991,198 @@ impl ErTab {
             }
             return;
         }
+        let pl = crate::icons::current_pal(ui);
         let (rect, bg) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        if bg.dragged() {
+        let overlay_rect = egui::Rect::from_min_size(rect.min + egui::vec2(14.0, 14.0), egui::vec2((rect.width() - 28.0).max(180.0), 42.0));
+        let ptr_in_overlay = ui.input(|i| i.pointer.hover_pos().map(|p| overlay_rect.contains(p)).unwrap_or(false));
+        if bg.hovered() && !ptr_in_overlay {
+            let scroll_y = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll_y.abs() > 0.1 {
+                let factor = if scroll_y > 0.0 { 1.08 } else { 0.92 };
+                self.zoom = (self.zoom * factor).clamp(0.35, 2.5);
+            }
+        }
+        if bg.dragged() && !ptr_in_overlay {
             self.pan += bg.drag_delta();
         }
         let painter = ui.painter_at(rect);
-        let visuals = ui.visuals().clone();
-        painter.rect_filled(rect, 0.0, visuals.extreme_bg_color);
-        // dotted grid
-        let step = 24.0;
+        painter.rect_filled(rect, 0.0, pl.editor);
+        // Dotted grid (#14171D feel)
+        let step = (20.0 * self.zoom).max(8.0);
         let mut x = rect.left() + self.pan.x.rem_euclid(step);
         while x < rect.right() {
             let mut y = rect.top() + self.pan.y.rem_euclid(step);
             while y < rect.bottom() {
-                painter.circle_filled(egui::pos2(x, y), 0.7, visuals.weak_text_color().gamma_multiply(0.5));
+                painter.circle_filled(egui::pos2(x, y), 0.9, pl.weak.gamma_multiply(0.35));
                 y += step;
             }
             x += step;
         }
+        let z = self.zoom;
         let origin = rect.min + self.pan;
-        let bw = 220.0;
-        let rects: Vec<egui::Rect> = self.boxes.iter().map(|b| egui::Rect::from_min_size(origin + b.pos, egui::vec2(bw, 28.0 + b.cols.len() as f32 * 18.0))).collect();
-        // edges first (below boxes)
-        let line = egui::Stroke::new(1.4, Color32::from_rgb(90, 140, 200));
+        let bw = 240.0 * z;
+        let visible = self.visible_indices();
+        let rects: Vec<egui::Rect> = self.boxes.iter().map(|b| egui::Rect::from_min_size(origin + b.pos * z, egui::vec2(bw, (30.0 + b.cols.len() as f32 * 20.0) * z))).collect();
+        // Relationship lines (FK start dot + orthogonal line + arrowhead)
+        let line = egui::Stroke::new((1.8 * z).max(1.0), pl.accent);
         for e in &self.edges {
+            if !visible.contains(&e.from) || !visible.contains(&e.to) {
+                continue;
+            }
             let a = rects[e.from];
             let b = rects[e.to];
-            let ay = a.top() + 28.0 + e.from_col as f32 * 18.0 + 9.0;
-            let by = b.top() + 14.0;
+            let ay = a.top() + (30.0 + e.from_col as f32 * 20.0 + 10.0) * z;
+            let by = b.top() + 15.0 * z;
             let (ax, bx, dir) = if a.center().x < b.center().x { (a.right(), b.left(), 1.0) } else { (a.left(), b.right(), -1.0) };
             let (ax, bx) = if e.from == e.to { (a.right(), a.right()) } else { (ax, bx) };
             let mid = (ax + bx) / 2.0;
-            let pts = [egui::pos2(ax, ay), egui::pos2(ax + dir * 14.0, ay), egui::pos2(mid.max(ax + dir * 14.0).min(bx - dir * 14.0).max(if dir > 0.0 { ax } else { bx - 14.0 }), by), egui::pos2(bx - dir * 14.0, by), egui::pos2(bx, by)];
+            let off = 16.0 * z;
+            let pts = [egui::pos2(ax, ay), egui::pos2(ax + dir * off, ay), egui::pos2(mid.max(ax + dir * off).min(bx - dir * off).max(if dir > 0.0 { ax } else { bx - off }), by), egui::pos2(bx - dir * off, by), egui::pos2(bx, by)];
             painter.add(egui::Shape::line(vec![pts[0], pts[1], egui::pos2(pts[1].x, by), pts[3], pts[4]], line));
-            // arrow head
+            painter.circle_filled(egui::pos2(ax, ay), (3.2 * z).max(2.0), pl.warn);
             painter.add(egui::Shape::convex_polygon(
-                vec![egui::pos2(bx, by), egui::pos2(bx - dir * 8.0, by - 4.0), egui::pos2(bx - dir * 8.0, by + 4.0)],
-                Color32::from_rgb(90, 140, 200),
+                vec![egui::pos2(bx, by), egui::pos2(bx - dir * 8.0 * z, by - 4.0 * z), egui::pos2(bx - dir * 8.0 * z, by + 4.0 * z)],
+                pl.accent,
                 egui::Stroke::NONE,
             ));
         }
         let mut open: Option<String> = None;
-        for (i, b) in self.boxes.iter_mut().enumerate() {
+        for &i in &visible {
+            let b = &mut self.boxes[i];
             let r = rects[i];
             let resp = ui.interact(r, egui::Id::new(("er_box", tab_id, i)), Sense::click_and_drag());
-            if resp.dragged() {
-                b.pos += resp.drag_delta();
+            if resp.dragged() && !ptr_in_overlay {
+                b.pos += resp.drag_delta() / z;
             }
             if resp.double_clicked() {
                 open = Some(b.name.clone());
             }
             let focus = self.focus.as_deref() == Some(b.name.as_str());
-            painter.rect_filled(r, 4.0, visuals.panel_fill);
-            painter.rect_stroke(r, 4.0, egui::Stroke::new(if focus { 2.0 } else { 1.0 }, if focus { Color32::from_rgb(220, 150, 40) } else { visuals.widgets.noninteractive.fg_stroke.color.gamma_multiply(0.6) }), egui::StrokeKind::Inside);
-            let head = egui::Rect::from_min_size(r.min, egui::vec2(bw, 24.0));
-            painter.rect_filled(head, 4.0, Color32::from_rgb(60, 110, 170));
-            painter.text(head.left_center() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, &b.name, FontId::proportional(13.5), Color32::WHITE);
-            for (k, (n, t, pk, fk)) in b.cols.iter().enumerate() {
-                let y = r.top() + 28.0 + k as f32 * 18.0;
-                let icon = if *pk { "🔑" } else if *fk { "↗" } else { "" };
-                painter.text(egui::pos2(r.left() + 6.0, y + 9.0), egui::Align2::LEFT_CENTER, icon, FontId::proportional(11.0), visuals.text_color());
-                painter.text(egui::pos2(r.left() + 24.0, y + 9.0), egui::Align2::LEFT_CENTER, n, FontId::proportional(12.5), visuals.text_color());
-                painter.text(egui::pos2(r.right() - 6.0, y + 9.0), egui::Align2::RIGHT_CENTER, t, FontId::proportional(11.0), visuals.weak_text_color());
+            // Card drop shadow + elevated body
+            painter.rect_filled(r.translate(egui::vec2(0.0, 4.0 * z)), 8.0, Color32::from_black_alpha(75));
+            painter.rect_filled(r, 8.0, pl.panel);
+            let head = egui::Rect::from_min_size(r.min, egui::vec2(bw, 26.0 * z));
+            let head_bg = if focus { pl.accent.gamma_multiply(0.24) } else { pl.surface_high };
+            painter.rect_filled(head, egui::CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, head_bg);
+            painter.line_segment([head.left_bottom(), head.right_bottom()], egui::Stroke::new(1.0, if focus { pl.accent.gamma_multiply(0.55) } else { pl.border }));
+            let isz = (13.0 * z).max(9.0);
+            crate::icons::paint(&painter, egui::Rect::from_center_size(head.left_center() + egui::vec2(13.0 * z, 0.0), egui::vec2(isz, isz)), crate::icons::Icon::Table, if focus { pl.accent } else { pl.warn });
+            painter.text(head.left_center() + egui::vec2(25.0 * z, 0.0), egui::Align2::LEFT_CENTER, &b.name, FontId::proportional((13.0 * z).max(9.0)), pl.text);
+            if z >= 0.55 {
+                painter.text(head.right_center() - egui::vec2(8.0 * z, 0.0), egui::Align2::RIGHT_CENTER, format!("{} cols", b.cols.len()), FontId::monospace((10.0 * z).max(7.5)), pl.weak);
             }
+            for (k, (n, t, pk, fk)) in b.cols.iter().enumerate() {
+                let y = r.top() + (30.0 + k as f32 * 20.0) * z;
+                let mid_y = y + 10.0 * z;
+                if k > 0 {
+                    painter.line_segment([egui::pos2(r.left() + 1.0, y), egui::pos2(r.right() - 1.0, y)], egui::Stroke::new(0.7, pl.border.gamma_multiply(0.5)));
+                }
+                if *fk && !*pk {
+                    painter.rect_filled(egui::Rect::from_min_size(egui::pos2(r.left() + 1.0, y), egui::vec2(r.width() - 2.0, 20.0 * z)), 0.0, pl.accent.gamma_multiply(0.08));
+                }
+                if *pk || *fk {
+                    let (badge, col) = if *pk { ("PK", pl.warn) } else { ("FK", pl.accent) };
+                    let br = egui::Rect::from_center_size(egui::pos2(r.left() + 18.0 * z, mid_y), egui::vec2(22.0 * z, 14.0 * z));
+                    painter.rect_filled(br, 3.0, col.gamma_multiply(0.22));
+                    painter.text(br.center(), egui::Align2::CENTER_CENTER, badge, FontId::monospace((9.0 * z).max(7.0)), col);
+                }
+                painter.text(egui::pos2(r.left() + 34.0 * z, mid_y), egui::Align2::LEFT_CENTER, n, FontId::monospace((11.5 * z).max(8.0)), pl.text);
+                if z >= 0.55 {
+                    painter.text(egui::pos2(r.right() - 8.0 * z, mid_y), egui::Align2::RIGHT_CENTER, t, FontId::monospace((10.5 * z).max(7.5)), pl.weak);
+                }
+            }
+            painter.rect_stroke(r, 8.0, egui::Stroke::new(if focus { 2.0 } else { 1.0 }, if focus { pl.accent } else { pl.border }), egui::StrokeKind::Inside);
         }
         if let Some(t) = open {
             let conn = self.conn.clone();
             let schema = self.schema.clone();
             sh.req(Req::OpenTable { conn, schema, table: t, view: false });
         }
-        painter.text(rect.right_bottom() - egui::vec2(8.0, 8.0), egui::Align2::RIGHT_BOTTOM, "Arraste para mover • duplo clique abre a tabela", FontId::proportional(11.0), visuals.weak_text_color());
+
+        // Floating Bottom-Right Minimap (Stitch w-48)
+        if rect.width() > 420.0 && rect.height() > 260.0 && !visible.is_empty() {
+            let mm_outer = egui::Rect::from_min_size(rect.right_bottom() - egui::vec2(204.0, 144.0), egui::vec2(190.0, 128.0));
+            painter.rect_filled(mm_outer, 8.0, pl.panel.gamma_multiply(0.92));
+            painter.rect_stroke(mm_outer, 8.0, egui::Stroke::new(1.0, pl.border), egui::StrokeKind::Inside);
+            painter.text(mm_outer.left_top() + egui::vec2(10.0, 12.0), egui::Align2::LEFT_CENTER, "Minimapa", FontId::proportional(11.0), pl.weak);
+            painter.text(mm_outer.right_top() + egui::vec2(-10.0, 12.0), egui::Align2::RIGHT_CENTER, format!("{} tabelas", visible.len()), FontId::monospace(10.0), pl.weak);
+            let mm_stage = egui::Rect::from_min_max(mm_outer.min + egui::vec2(8.0, 24.0), mm_outer.max - egui::vec2(8.0, 8.0));
+            painter.rect_filled(mm_stage, 5.0, pl.surface_lowest);
+            painter.rect_stroke(mm_stage, 5.0, egui::Stroke::new(1.0, pl.border.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+            let mut min_x = f32::INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            for &i in &visible {
+                let b = &self.boxes[i];
+                let h = 30.0 + b.cols.len() as f32 * 20.0;
+                min_x = min_x.min(b.pos.x);
+                min_y = min_y.min(b.pos.y);
+                max_x = max_x.max(b.pos.x + 240.0);
+                max_y = max_y.max(b.pos.y + h);
+            }
+            let ww = (max_x - min_x).max(1.0);
+            let wh = (max_y - min_y).max(1.0);
+            let ms = ((mm_stage.width() - 12.0) / ww).min((mm_stage.height() - 12.0) / wh);
+            let m_off = mm_stage.min + egui::vec2(6.0, 6.0);
+            for &i in &visible {
+                let b = &self.boxes[i];
+                let h = 30.0 + b.cols.len() as f32 * 20.0;
+                let mr = egui::Rect::from_min_size(m_off + egui::vec2((b.pos.x - min_x) * ms, (b.pos.y - min_y) * ms), egui::vec2((240.0 * ms).max(6.0), (h * ms).max(4.0)));
+                let is_foc = self.focus.as_deref() == Some(b.name.as_str());
+                painter.rect_filled(mr, 2.0, if is_foc { pl.accent.gamma_multiply(0.35) } else { pl.surface_high });
+                painter.rect_stroke(mr, 2.0, egui::Stroke::new(0.8, if is_foc { pl.accent } else { pl.border }), egui::StrokeKind::Inside);
+            }
+            // Current viewport rectangle in minimap
+            let vx0 = ((-self.pan.x / z) - min_x) * ms;
+            let vy0 = ((-self.pan.y / z) - min_y) * ms;
+            let vw = (rect.width() / z) * ms;
+            let vh = (rect.height() / z) * ms;
+            let vr = egui::Rect::from_min_size(m_off + egui::vec2(vx0, vy0), egui::vec2(vw, vh)).intersect(mm_stage);
+            if vr.is_positive() {
+                painter.rect_filled(vr, 2.0, pl.accent.gamma_multiply(0.08));
+                painter.rect_stroke(vr, 2.0, egui::Stroke::new(1.0, pl.accent.gamma_multiply(0.75)), egui::StrokeKind::Inside);
+            }
+        } else {
+            painter.text(rect.right_bottom() - egui::vec2(8.0, 8.0), egui::Align2::RIGHT_BOTTOM, "Duplo clique abre a tabela", FontId::proportional(11.0), pl.weak);
+        }
+
+        // Floating Top-Left Glass Pill Toolbar inside Canvas
+        let mut fit_req = false;
+        let mut layout_req = false;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(overlay_rect), |ui| {
+            crate::icons::glass_pill(ui, |ui| {
+                if crate::icons::button(ui, crate::icons::Icon::Grid, "Ajustar à tela").clicked() {
+                    fit_req = true;
+                }
+                ui.separator();
+                if ui.small_button("−").on_hover_text("Diminuir zoom").clicked() {
+                    self.zoom = (self.zoom - 0.15).clamp(0.35, 2.5);
+                }
+                ui.label(RichText::new(format!("{:.0}%", self.zoom * 100.0)).monospace());
+                if ui.small_button("+").on_hover_text("Aumentar zoom").clicked() {
+                    self.zoom = (self.zoom + 0.15).clamp(0.35, 2.5);
+                }
+                if ui.small_button("100%").clicked() {
+                    self.zoom = 1.0;
+                }
+                ui.separator();
+                if crate::icons::button(ui, crate::icons::Icon::Diagram, "Auto-layout").clicked() {
+                    layout_req = true;
+                }
+                ui.separator();
+                ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("🔎 Filtrar tabelas…").desired_width(150.0));
+                if !self.filter.is_empty() && ui.small_button("×").clicked() {
+                    self.filter.clear();
+                }
+            });
+        });
+        if layout_req {
+            self.auto_layout();
+        }
+        if fit_req {
+            self.fit_to_screen(rect);
+        }
     }
 }
 
@@ -2340,5 +2545,33 @@ mod editor_tests {
         let (names, stmts) = req.expect("the dialog is asked for");
         assert_eq!(names, vec!["${tabela_x}".to_string(), "p".to_string()], "a variable defined by @set is not asked for");
         assert!(stmts[0].starts_with("select 3, ${tabela_x}"));
+    }
+
+    #[test]
+    fn er_diagram_fit_auto_layout_and_filter() {
+        let mut er = ErTab {
+            conn: "c1".into(),
+            schema: "public".into(),
+            boxes: vec![
+                ErBox { name: "users".into(), cols: vec![("id".into(), "int".into(), true, false)], pos: egui::vec2(500.0, 400.0) },
+                ErBox { name: "orders".into(), cols: vec![("id".into(), "int".into(), true, false), ("user_id".into(), "int".into(), false, true)], pos: egui::vec2(520.0, 410.0) },
+            ],
+            edges: vec![ErEdge { from: 1, from_col: 1, to: 0 }],
+            pan: egui::Vec2::ZERO,
+            zoom: 1.0,
+            filter: String::new(),
+            focus: None,
+            pending: false,
+            error: None,
+        };
+        er.auto_layout();
+        assert_ne!(er.boxes[0].pos, er.boxes[1].pos);
+        assert!((er.boxes[0].pos.x - 30.0).abs() < 1.0);
+
+        er.fit_to_screen(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0)));
+        assert!(er.zoom >= 0.35 && er.zoom <= 2.5);
+
+        er.filter = "ord".into();
+        assert_eq!(er.visible_indices(), vec![1]);
     }
 }

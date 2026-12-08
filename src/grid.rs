@@ -1,7 +1,6 @@
 //! Result grid: spreadsheet-style editing, grid / text / record views, sorting, multi-selection.
 use crate::db::{QueryResult, TableMeta};
 use crate::icons::{self, Icon};
-use crate::theme::pal;
 use egui::{Align, CornerRadius, Layout, RichText, Sense, Stroke, StrokeKind, Ui};
 use egui_extras::{Column, TableBuilder};
 use std::collections::HashSet;
@@ -581,7 +580,6 @@ impl GridState {
     }
 }
 
-const ROW_H: f32 = 24.0;
 
 pub fn parse_bool(v: &Option<String>) -> Option<bool> {
     match v.as_deref().map(|s| s.trim().to_lowercase()).as_deref() {
@@ -643,7 +641,20 @@ pub fn split_value_panel(full: egui::Rect, vp_width: f32) -> Option<(egui::Rect,
     Some((grid, handle, panel))
 }
 
+pub fn current_font_size(ui: &Ui) -> f32 {
+    ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::new("grid_font_size"))).unwrap_or(14.0).clamp(10.0, 22.0)
+}
+
+pub fn row_height(font_size: f32) -> f32 {
+    (font_size * 1.65).max(20.0)
+}
+
 pub fn show(ui: &mut Ui, g: &mut GridState, null_text: &str, value_panel: bool) -> Vec<GridAction> {
+    let font_sz = current_font_size(ui);
+    ui.style_mut().text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(font_sz));
+    ui.style_mut().text_styles.insert(egui::TextStyle::Monospace, egui::FontId::monospace(font_sz));
+    ui.style_mut().text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(font_sz));
+    ui.style_mut().text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional((font_sz - 2.0).max(9.0)));
     let mut actions = Vec::new();
     if g.dirty {
         g.reindex();
@@ -652,7 +663,7 @@ pub fn show(ui: &mut Ui, g: &mut GridState, null_text: &str, value_panel: bool) 
     // when the area is too small for both, the panel is left out instead of using negative sizes
     let split = if value_panel && g.mode == ViewMode::Grid { split_value_panel(ui.available_rect_before_wrap(), g.vp_width) } else { None };
     if let Some((grid_rect, handle, panel_rect)) = split {
-        let pl = pal(ui.visuals().dark_mode);
+        let pl = crate::icons::current_pal(ui);
         let full = ui.available_rect_before_wrap();
         let hr = ui.interact(handle, egui::Id::new(("vp_handle", g.uid)), Sense::drag());
         if hr.hovered() || hr.dragged() {
@@ -662,12 +673,19 @@ pub fn show(ui: &mut Ui, g: &mut GridState, null_text: &str, value_panel: bool) 
             g.vp_width = (g.vp_width - hr.drag_delta().x).clamp(VP_MIN_PANEL, 520.0);
         }
         let _ = full;
-        let frame = egui::Frame::new().fill(pl.panel).stroke(Stroke::new(1.0, pl.border)).inner_margin(egui::Margin::same(10)).corner_radius(CornerRadius::same(6));
+        let aero = crate::icons::ui_style(ui) == crate::store::UiStyle::Aero;
+        let vp_fill = if aero { pl.surface_low } else { pl.panel };
+        let frame = egui::Frame::new().fill(vp_fill).stroke(Stroke::new(1.0, pl.border)).inner_margin(egui::Margin::same(10)).corner_radius(CornerRadius::same(6));
         ui.scope_builder(egui::UiBuilder::new().max_rect(panel_rect), |ui| {
-            frame.show(ui, |ui| {
+            let resp = frame.show(ui, |ui| {
                 ui.set_min_size(egui::vec2((panel_rect.width() - 22.0).max(0.0), (panel_rect.height() - 22.0).max(0.0)));
                 egui::ScrollArea::vertical().id_salt("vp_all").auto_shrink([false, false]).show(ui, |ui| value_panel_ui(ui, g, &mut actions, (panel_rect.width() - 24.0).max(0.0)));
             });
+            if aero {
+                let r = resp.response.rect;
+                let spec = egui::Color32::from_rgba_unmultiplied(255, 255, 255, if ui.visuals().dark_mode { 55 } else { 190 });
+                ui.painter().line_segment([egui::pos2(r.left() + 8.0, r.top() + 1.0), egui::pos2(r.right() - 8.0, r.top() + 1.0)], Stroke::new(1.0, spec));
+            }
         });
         ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| show_grid(ui, g, null_text, &mut actions));
         return actions;
@@ -681,7 +699,7 @@ pub fn show(ui: &mut Ui, g: &mut GridState, null_text: &str, value_panel: bool) 
 }
 
 fn value_panel_ui(ui: &mut Ui, g: &mut GridState, actions: &mut Vec<GridAction>, inner_w: f32) {
-    let pl = pal(ui.visuals().dark_mode);
+    let pl = crate::icons::current_pal(ui);
     icons::section(ui, "Valor da célula");
     let Some((r, c)) = g.sel else {
         ui.label(RichText::new("Selecione uma célula").color(pl.weak));
@@ -779,7 +797,7 @@ fn show_text(ui: &mut Ui, g: &GridState) {
 }
 
 fn show_record(ui: &mut Ui, g: &mut GridState, null_text: &str) {
-    let pl = pal(ui.visuals().dark_mode);
+    let pl = crate::icons::current_pal(ui);
     let Some((r, _)) = g.sel.or(if g.qr.rows.is_empty() { None } else { Some((0, 0)) }) else {
         ui.label("Sem dados");
         return;
@@ -829,7 +847,7 @@ fn show_grid(ui: &mut Ui, g: &mut GridState, null_text: &str, actions: &mut Vec<
 }
 
 fn show_grid_table(ui: &mut Ui, g: &mut GridState, null_text: &str, actions: &mut Vec<GridAction>) {
-    let pl = pal(ui.visuals().dark_mode);
+    let pl = crate::icons::current_pal(ui);
     let ncols = g.qr.columns.len();
     if ncols == 0 {
         return;
@@ -868,6 +886,7 @@ fn show_grid_table(ui: &mut Ui, g: &mut GridState, null_text: &str, actions: &mu
         .collect();
     let mut bool_toggle: Option<(usize, usize)> = None;
     let mut last_seen = false;
+    let row_h = row_height(current_font_size(ui));
     let mut tb = TableBuilder::new(ui)
         .striped(true)
         .resizable(true)
@@ -944,7 +963,7 @@ fn show_grid_table(ui: &mut Ui, g: &mut GridState, null_text: &str, actions: &mu
         }
     })
     .body(|body| {
-        body.rows(ROW_H, nrows, |mut row| {
+        body.rows(row_h, nrows, |mut row| {
             let vi = row.index();
             if vi + 1 == nrows {
                 last_seen = true;

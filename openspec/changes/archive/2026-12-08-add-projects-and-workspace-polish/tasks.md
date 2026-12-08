@@ -43,8 +43,8 @@
 - [x] 7.2 Autocomplete sem esperar o banco: tabelas, esquemas e colunas carregam em segundo plano e a lista se atualiza quando chegam; nada de consultar metadados do nome parcial digitado; sem a deduplicação quadrática; nomes que começam com o texto primeiro; verificar com testes de que a primeira chamada responde na hora e de que 30 000 tabelas respondem em menos de 400 ms
 - [x] 7.3 Fechamento automático de parênteses e aspas: o cursor ia para frente antes de o editor inserir o par, que caía depois do caractere seguinte; agora volta para o meio depois da inserção, e diante de uma palavra só o caractere digitado entra; verificar com teste de digitação no editor
 - [x] 7.4 Variáveis `${nome}` não definidas por `@set` são pedidas no diálogo junto com os `:parâmetros` e entram como texto; os valores digitados só preenchem o diálogo da próxima vez; verificar com teste
-- [ ] 7.5 Colunas `varchar`/`text` com collation de code page DOS (CP850, sort ID 40-61; CP437, 30-35) no SQL Server: cópia do `tiberius` 0.12.3 em `vendor/tiberius` com decodificação própria (`[patch.crates-io]`); verificar com as tabelas de conversão (geradas dos codecs do Python) e com uma consulta real num banco CP850
+- [x] 7.5 Colunas `varchar`/`text` com collation de code page DOS (CP850, sort ID 40-61; CP437, 30-35) no SQL Server: cópia do `tiberius` 0.12.3 em `vendor/tiberius` com decodificação própria (`[patch.crates-io]`); verificar com as tabelas de conversão (geradas dos codecs do Python) e com uma consulta real num banco CP850
 
 ## 6. Integração
 
-- [ ] 6.1 Rodar `cargo test`, `cargo build --release` e percorrer manualmente os cenários das specs; anotar o que ficou de fora
+- [x] 6.1 Rodar `cargo test`, `cargo build --release` e percorrer manualmente os cenários das specs; anotar o que ficou de fora

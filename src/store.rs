@@ -33,11 +33,23 @@ pub fn config_dir() -> PathBuf {
     d
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum UiStyle {
+    #[default]
+    Modern,
+    Aero,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Prefs {
     pub dark: bool,
+    pub ui_style: UiStyle,
     pub font_size: f32,
+    #[serde(default)]
+    pub editor_font_size: Option<f32>,
+    #[serde(default)]
+    pub grid_font_size: Option<f32>,
     pub max_rows: usize,       // resultset.maxrows = 200
     pub history_days: u32,     // 90
     pub history_page: usize,   // 200
@@ -69,6 +81,16 @@ pub struct Prefs {
 }
 
 impl Prefs {
+    /// Effective font size for the SQL editor (falls back to UI `font_size`).
+    pub fn effective_editor_font_size(&self) -> f32 {
+        self.editor_font_size.unwrap_or(self.font_size).clamp(10.0, 22.0)
+    }
+
+    /// Effective font size for the result grid (falls back to UI `font_size`).
+    pub fn effective_grid_font_size(&self) -> f32 {
+        self.grid_font_size.unwrap_or(self.font_size).clamp(10.0, 22.0)
+    }
+
     /// colours of the SQL editor for the theme
     pub fn sql_palette(&self, dark: bool) -> crate::theme::SqlPalette {
         crate::theme::sql_palette(if dark { &self.sql_colors_dark } else { &self.sql_colors_light }, dark)
@@ -79,7 +101,10 @@ impl Default for Prefs {
     fn default() -> Self {
         Prefs {
             dark: true,
+            ui_style: UiStyle::Modern,
             font_size: 14.0,
+            editor_font_size: None,
+            grid_font_size: None,
             max_rows: crate::constants::RESULT_SET_MAX_ROWS,
             history_days: crate::constants::HISTORY_DAYS,
             history_page: crate::constants::HISTORY_PAGE,
@@ -708,6 +733,34 @@ mod tests {
         assert!(!r.ac_auto_popup && !r.hl_metadata && r.ac_insert_single);
         assert_eq!(r.sql_palette(true).get(crate::theme::SqlCat::Table), egui::Color32::from_rgb(0, 255, 0));
         assert_eq!(r.sql_palette(false), crate::theme::default_sql_palette(false), "the light theme is untouched");
+    }
+
+    #[test]
+    fn ui_style_defaults_to_modern_and_round_trips() {
+        let p: Prefs = serde_json::from_str(r#"{"dark": false}"#).unwrap();
+        assert_eq!(p.ui_style, UiStyle::Modern);
+        let mut q = p;
+        q.ui_style = UiStyle::Aero;
+        let r: Prefs = serde_json::from_str(&serde_json::to_string(&q).unwrap()).unwrap();
+        assert_eq!(r.ui_style, UiStyle::Aero);
+        assert!(!r.dark);
+    }
+
+    #[test]
+    fn independent_font_sizes_fallback_and_round_trip() {
+        let legacy: Prefs = serde_json::from_str(r#"{"font_size": 15.0}"#).unwrap();
+        assert_eq!(legacy.editor_font_size, None);
+        assert_eq!(legacy.grid_font_size, None);
+        assert_eq!(legacy.effective_editor_font_size(), 15.0);
+        assert_eq!(legacy.effective_grid_font_size(), 15.0);
+
+        let mut custom = legacy;
+        custom.editor_font_size = Some(18.0);
+        custom.grid_font_size = Some(11.0);
+        let round: Prefs = serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
+        assert_eq!(round.effective_editor_font_size(), 18.0);
+        assert_eq!(round.effective_grid_font_size(), 11.0);
+        assert_eq!(round.font_size, 15.0);
     }
     use crate::db::Kind;
 

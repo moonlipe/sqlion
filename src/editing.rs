@@ -6,7 +6,6 @@ use crate::grid::{EditSource, GridState, RowState};
 use crate::icons::{self, Icon};
 use crate::shared::Shared;
 use crate::sqltext;
-use crate::theme::pal;
 use egui::{RichText, Ui};
 
 pub enum BarEvent {
@@ -16,7 +15,7 @@ pub enum BarEvent {
 
 /// The editing toolbar shown above every grid.
 pub fn bar(ui: &mut Ui, g: &mut GridState, value_panel: &mut bool) -> Option<BarEvent> {
-    let pl = pal(ui.visuals().dark_mode);
+    let pl = crate::icons::current_pal(ui);
     let mut ev = None;
     let pending = g.pending_changes();
     let mut left = |ui: &mut Ui| {
