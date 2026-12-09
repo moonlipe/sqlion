@@ -6,7 +6,7 @@ use crate::dialogs::Dialog;
 use crate::store::{self, Store};
 use crate::tabs::*;
 use egui::collapsing_header::CollapsingState;
-use egui::{Color32, Key, Modifiers, RichText, Ui};
+use egui::{Color32, RichText, Ui};
 
 /// What is being dragged in the navigator.
 #[derive(Clone)]
@@ -735,7 +735,7 @@ impl App {
                     self.open_git_dialog();
                     ui.close();
                 }
-                if ui.add(egui::Button::new("Salvar script").shortcut_text("Ctrl+S")).clicked() {
+                if ui.add(egui::Button::new("Salvar script").shortcut_text(self.sh.store.prefs.shortcut_text(store::ShortcutAction::Save))).clicked() {
                     self.sql_cmd(SqlCmd::Save);
                     ui.close();
                 }
@@ -749,13 +749,14 @@ impl App {
                 }
             });
             ui.menu_button("Editar", |ui| {
-                for (label, sc, cmd) in [
-                    ("Formatar SQL", "Ctrl+Shift+F", SqlCmd::Format),
-                    ("Comentar/descomentar linha", "Ctrl+/", SqlCmd::Comment),
-                    ("Seleção em MAIÚSCULAS", "Ctrl+Shift+X", SqlCmd::Upper),
-                    ("Seleção em minúsculas", "Ctrl+Shift+Y", SqlCmd::Lower),
-                    ("Autocompletar", "Ctrl+Espaço", SqlCmd::Complete),
+                for (label, act, cmd) in [
+                    ("Formatar SQL", store::ShortcutAction::Format, SqlCmd::Format),
+                    ("Comentar/descomentar linha", store::ShortcutAction::Comment, SqlCmd::Comment),
+                    ("Seleção em MAIÚSCULAS", store::ShortcutAction::Upper, SqlCmd::Upper),
+                    ("Seleção em minúsculas", store::ShortcutAction::Lower, SqlCmd::Lower),
+                    ("Autocompletar", store::ShortcutAction::Complete, SqlCmd::Complete),
                 ] {
+                    let sc = self.sh.store.prefs.shortcut_text(act);
                     if ui.add(egui::Button::new(label).shortcut_text(sc)).clicked() {
                         self.sql_cmd(cmd);
                         ui.close();
@@ -763,12 +764,13 @@ impl App {
                 }
             });
             ui.menu_button("Editor SQL", |ui| {
-                for (label, sc, cmd) in [
-                    ("Executar instrução", "Ctrl+Enter", SqlCmd::Execute),
-                    ("Executar em nova aba", "Ctrl+\\", SqlCmd::ExecuteNewTab),
-                    ("Executar script", "Alt+X", SqlCmd::Script),
-                    ("Plano de execução", "Ctrl+Shift+E", SqlCmd::Explain),
+                for (label, act, cmd) in [
+                    ("Executar instrução", store::ShortcutAction::Execute, SqlCmd::Execute),
+                    ("Executar em nova aba", store::ShortcutAction::ExecuteNewTab, SqlCmd::ExecuteNewTab),
+                    ("Executar script", store::ShortcutAction::Script, SqlCmd::Script),
+                    ("Plano de execução", store::ShortcutAction::Explain, SqlCmd::Explain),
                 ] {
+                    let sc = self.sh.store.prefs.shortcut_text(act);
                     if ui.add(egui::Button::new(label).shortcut_text(sc)).clicked() {
                         self.sql_cmd(cmd);
                         ui.close();
@@ -1080,21 +1082,26 @@ impl App {
     /// SQL Script & Execution Pill.
     fn toolbar_scripts(&mut self, ui: &mut Ui) {
         icons::glass_pill(ui, |ui| {
-            if icons::button(ui, Icon::Script, "Novo script").on_hover_text("Ctrl+]").clicked() {
+            let sc_new = self.sh.store.prefs.shortcut_text(store::ShortcutAction::NewScript);
+            if icons::button(ui, Icon::Script, "Novo script").on_hover_text(sc_new).clicked() {
                 self.new_script_here();
             }
             let is_sql = matches!(self.tabs.get(self.active), Some(Tab { kind: TabKind::Sql(_), .. }));
+            let sc_exec = format!("Executa a instrução sob o cursor — {}", self.sh.store.prefs.shortcut_text(store::ShortcutAction::Execute));
+            let sc_script = format!("Executa tudo — {}", self.sh.store.prefs.shortcut_text(store::ShortcutAction::Script));
+            let sc_plan = format!("Plano de execução — {}", self.sh.store.prefs.shortcut_text(store::ShortcutAction::Explain));
+            let sc_fmt = self.sh.store.prefs.shortcut_text(store::ShortcutAction::Format);
             ui.add_enabled_ui(is_sql, |ui| {
-                if icons::primary(ui, Icon::Play, "Executar").on_hover_text("Executa a instrução sob o cursor — Ctrl+Enter").clicked() {
+                if icons::primary(ui, Icon::Play, "Executar").on_hover_text(sc_exec).clicked() {
                     self.sql_cmd(SqlCmd::Execute);
                 }
-                if icons::button(ui, Icon::PlayAll, "Script").on_hover_text("Executa tudo — Alt+X").clicked() {
+                if icons::button(ui, Icon::PlayAll, "Script").on_hover_text(sc_script).clicked() {
                     self.sql_cmd(SqlCmd::Script);
                 }
-                if icons::button(ui, Icon::Plan, "Plano").on_hover_text("Plano de execução — Ctrl+Shift+E").clicked() {
+                if icons::button(ui, Icon::Plan, "Plano").on_hover_text(sc_plan).clicked() {
                     self.sql_cmd(SqlCmd::Explain);
                 }
-                if icons::button(ui, Icon::Format, "Formatar").on_hover_text("Ctrl+Shift+F").clicked() {
+                if icons::button(ui, Icon::Format, "Formatar").on_hover_text(sc_fmt).clicked() {
                     self.sql_cmd(SqlCmd::Format);
                 }
             });
@@ -1309,7 +1316,8 @@ impl App {
         ui.horizontal(|ui| {
             icons::section(ui, "Navegador de bancos");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icons::button(ui, Icon::Refresh, "").on_hover_text("Atualizar (F5)").clicked() {
+                let ref_hint = format!("Atualizar ({})", self.sh.store.prefs.shortcut_text(store::ShortcutAction::RefreshNav));
+                if icons::button(ui, Icon::Refresh, "").on_hover_text(ref_hint).clicked() {
                     self.refresh_nav();
                 }
                 if icons::button(ui, Icon::Plus, "").on_hover_text("Nova conexão").clicked() {
@@ -2015,7 +2023,7 @@ impl App {
         }
     }
 
-    fn frame_logic(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+    pub(crate) fn frame_logic(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         self.frames += 1;
         let focused = ctx.input(|i| i.focused);
         if focused && !self.was_focused {
@@ -2031,32 +2039,44 @@ impl App {
         }
         // shortcuts (consumed before the editors see them, skipped while a modal is open)
         if self.dialog.is_none() {
-            let cmds: [(Modifiers, Key, SqlCmd); 10] = [
-                (Modifiers::COMMAND, Key::Enter, SqlCmd::Execute),
-                (Modifiers::ALT, Key::X, SqlCmd::Script),
-                (Modifiers::COMMAND, Key::Backslash, SqlCmd::ExecuteNewTab),
-                (Modifiers::COMMAND | Modifiers::SHIFT, Key::E, SqlCmd::Explain),
-                (Modifiers::COMMAND | Modifiers::SHIFT, Key::F, SqlCmd::Format),
-                (Modifiers::COMMAND, Key::Slash, SqlCmd::Comment),
-                (Modifiers::COMMAND, Key::Space, SqlCmd::Complete),
-                (Modifiers::COMMAND | Modifiers::SHIFT, Key::X, SqlCmd::Upper),
-                (Modifiers::COMMAND | Modifiers::SHIFT, Key::Y, SqlCmd::Lower),
-                (Modifiers::COMMAND, Key::S, SqlCmd::Save),
+            let cmds: [(store::ShortcutAction, SqlCmd); 10] = [
+                (store::ShortcutAction::Execute, SqlCmd::Execute),
+                (store::ShortcutAction::Script, SqlCmd::Script),
+                (store::ShortcutAction::ExecuteNewTab, SqlCmd::ExecuteNewTab),
+                (store::ShortcutAction::Explain, SqlCmd::Explain),
+                (store::ShortcutAction::Format, SqlCmd::Format),
+                (store::ShortcutAction::Comment, SqlCmd::Comment),
+                (store::ShortcutAction::Complete, SqlCmd::Complete),
+                (store::ShortcutAction::Upper, SqlCmd::Upper),
+                (store::ShortcutAction::Lower, SqlCmd::Lower),
+                (store::ShortcutAction::Save, SqlCmd::Save),
             ];
-            for (m, k, c) in cmds {
-                if ctx.input_mut(|i| i.consume_key(m, k)) {
-                    self.sql_cmd(c);
+            for (act, c) in cmds {
+                let bind = self.sh.store.prefs.shortcut_for(act);
+                if let Some(k) = bind.egui_key() {
+                    if ctx.input_mut(|i| i.consume_key(bind.modifiers(), k)) {
+                        self.sql_cmd(c);
+                    }
                 }
             }
-            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::CloseBracket)) {
-                self.new_script_here();
+            let new_bind = self.sh.store.prefs.shortcut_for(store::ShortcutAction::NewScript);
+            if let Some(k) = new_bind.egui_key() {
+                if ctx.input_mut(|i| i.consume_key(new_bind.modifiers(), k)) {
+                    self.new_script_here();
+                }
             }
-            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::W)) && !self.tabs.is_empty() {
-                let a = self.active;
-                self.close_tab(a);
+            let close_bind = self.sh.store.prefs.shortcut_for(store::ShortcutAction::CloseTab);
+            if let Some(k) = close_bind.egui_key() {
+                if ctx.input_mut(|i| i.consume_key(close_bind.modifiers(), k)) && !self.tabs.is_empty() {
+                    let a = self.active;
+                    self.close_tab(a);
+                }
             }
-            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) {
-                self.refresh_nav();
+            let ref_bind = self.sh.store.prefs.shortcut_for(store::ShortcutAction::RefreshNav);
+            if let Some(k) = ref_bind.egui_key() {
+                if ctx.input_mut(|i| i.consume_key(ref_bind.modifiers(), k)) {
+                    self.refresh_nav();
+                }
             }
         }
 

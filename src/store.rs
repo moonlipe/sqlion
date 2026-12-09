@@ -40,6 +40,147 @@ pub enum UiStyle {
     Aero,
 }
 
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct KeyBind {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub key: String,
+}
+
+impl KeyBind {
+    pub fn new(ctrl: bool, shift: bool, alt: bool, key: egui::Key) -> Self {
+        Self { ctrl, shift, alt, key: key.name().to_string() }
+    }
+
+    pub fn modifiers(&self) -> egui::Modifiers {
+        egui::Modifiers {
+            alt: self.alt,
+            ctrl: false,
+            shift: self.shift,
+            mac_cmd: false,
+            command: self.ctrl,
+        }
+    }
+
+    pub fn egui_key(&self) -> Option<egui::Key> {
+        egui::Key::from_name(&self.key)
+    }
+
+    pub fn format_label(&self) -> String {
+        let mut parts = Vec::new();
+        if self.ctrl {
+            parts.push("Ctrl".to_string());
+        }
+        if self.alt {
+            parts.push("Alt".to_string());
+        }
+        if self.shift {
+            parts.push("Shift".to_string());
+        }
+        let k = match self.key.as_str() {
+            "Space" => "Espaço",
+            "Slash" => "/",
+            "Backslash" => "\\",
+            "CloseBracket" => "]",
+            "OpenBracket" => "[",
+            other => other,
+        };
+        parts.push(k.to_string());
+        parts.join("+")
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ShortcutAction {
+    Execute,
+    Script,
+    ExecuteNewTab,
+    Explain,
+    Format,
+    Comment,
+    Complete,
+    Upper,
+    Lower,
+    Save,
+    NewScript,
+    CloseTab,
+    RefreshNav,
+}
+
+impl ShortcutAction {
+    pub const ALL: [ShortcutAction; 13] = [
+        ShortcutAction::Execute,
+        ShortcutAction::Script,
+        ShortcutAction::ExecuteNewTab,
+        ShortcutAction::Explain,
+        ShortcutAction::Format,
+        ShortcutAction::Comment,
+        ShortcutAction::Complete,
+        ShortcutAction::Upper,
+        ShortcutAction::Lower,
+        ShortcutAction::Save,
+        ShortcutAction::NewScript,
+        ShortcutAction::CloseTab,
+        ShortcutAction::RefreshNav,
+    ];
+
+    pub fn key_id(&self) -> &'static str {
+        match self {
+            Self::Execute => "execute",
+            Self::Script => "script",
+            Self::ExecuteNewTab => "execute_new_tab",
+            Self::Explain => "explain",
+            Self::Format => "format",
+            Self::Comment => "comment",
+            Self::Complete => "complete",
+            Self::Upper => "upper",
+            Self::Lower => "lower",
+            Self::Save => "save",
+            Self::NewScript => "new_script",
+            Self::CloseTab => "close_tab",
+            Self::RefreshNav => "refresh_nav",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Execute => "Executar instrução atual",
+            Self::Script => "Executar script completo",
+            Self::ExecuteNewTab => "Executar em nova aba",
+            Self::Explain => "Plano de execução",
+            Self::Format => "Formatar SQL",
+            Self::Comment => "Comentar / descomentar linha",
+            Self::Complete => "Autocompletar",
+            Self::Upper => "Maiúsculas na seleção",
+            Self::Lower => "Minúsculas na seleção",
+            Self::Save => "Salvar script",
+            Self::NewScript => "Novo script SQL",
+            Self::CloseTab => "Fechar aba atual",
+            Self::RefreshNav => "Atualizar navegador",
+        }
+    }
+
+    pub fn default_bind(&self) -> KeyBind {
+        use egui::Key;
+        match self {
+            Self::Execute => KeyBind::new(true, false, false, Key::Enter),
+            Self::Script => KeyBind::new(false, false, true, Key::X),
+            Self::ExecuteNewTab => KeyBind::new(true, false, false, Key::Backslash),
+            Self::Explain => KeyBind::new(true, true, false, Key::E),
+            Self::Format => KeyBind::new(true, true, false, Key::F),
+            Self::Comment => KeyBind::new(true, false, false, Key::Slash),
+            Self::Complete => KeyBind::new(true, false, false, Key::Space),
+            Self::Upper => KeyBind::new(true, true, false, Key::X),
+            Self::Lower => KeyBind::new(true, true, false, Key::Y),
+            Self::Save => KeyBind::new(true, false, false, Key::S),
+            Self::NewScript => KeyBind::new(true, false, false, Key::CloseBracket),
+            Self::CloseTab => KeyBind::new(true, false, false, Key::W),
+            Self::RefreshNav => KeyBind::new(false, false, false, Key::F5),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Prefs {
@@ -78,9 +219,26 @@ pub struct Prefs {
     /// editor colours chosen by the user per theme: category key (theme::SqlCat::key) -> RGBA; only what was changed
     pub sql_colors_dark: std::collections::BTreeMap<String, [u8; 4]>,
     pub sql_colors_light: std::collections::BTreeMap<String, [u8; 4]>,
+    #[serde(default)]
+    pub shortcuts: std::collections::BTreeMap<String, KeyBind>,
 }
 
 impl Prefs {
+    /// Effective key binding for a global shortcut action.
+    pub fn shortcut_for(&self, action: ShortcutAction) -> KeyBind {
+        self.shortcuts.get(action.key_id()).cloned().unwrap_or_else(|| action.default_bind())
+    }
+
+    /// Human-readable label for a global shortcut action.
+    pub fn shortcut_text(&self, action: ShortcutAction) -> String {
+        self.shortcut_for(action).format_label()
+    }
+
+    /// Returns another action already bound to `bind`, if any.
+    pub fn shortcut_conflict(&self, target: ShortcutAction, bind: &KeyBind) -> Option<ShortcutAction> {
+        ShortcutAction::ALL.into_iter().find(|&a| a != target && self.shortcut_for(a) == *bind)
+    }
+
     /// Effective font size for the SQL editor (falls back to UI `font_size`).
     pub fn effective_editor_font_size(&self) -> f32 {
         self.editor_font_size.unwrap_or(self.font_size).clamp(10.0, 22.0)
@@ -126,6 +284,7 @@ impl Default for Prefs {
             hl_metadata: true,
             sql_colors_dark: Default::default(),
             sql_colors_light: Default::default(),
+            shortcuts: Default::default(),
         }
     }
 }
@@ -761,6 +920,22 @@ mod tests {
         assert_eq!(round.effective_editor_font_size(), 18.0);
         assert_eq!(round.effective_grid_font_size(), 11.0);
         assert_eq!(round.font_size, 15.0);
+    }
+
+    #[test]
+    fn custom_shortcuts_fallback_round_trip_and_conflicts() {
+        let legacy: Prefs = serde_json::from_str(r#"{"font_size": 14.0}"#).unwrap();
+        assert_eq!(legacy.shortcut_text(ShortcutAction::Execute), "Ctrl+Enter");
+        assert_eq!(legacy.shortcut_for(ShortcutAction::RefreshNav).egui_key(), Some(egui::Key::F5));
+
+        let mut custom = legacy;
+        let f9 = KeyBind::new(false, false, false, egui::Key::F9);
+        custom.shortcuts.insert(ShortcutAction::Execute.key_id().into(), f9.clone());
+        let round: Prefs = serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
+        assert_eq!(round.shortcut_text(ShortcutAction::Execute), "F9");
+        assert_eq!(round.shortcut_for(ShortcutAction::Execute).egui_key(), Some(egui::Key::F9));
+        let ctrl_s = KeyBind::new(true, false, false, egui::Key::S);
+        assert_eq!(round.shortcut_conflict(ShortcutAction::Format, &ctrl_s), Some(ShortcutAction::Save));
     }
     use crate::db::Kind;
 

@@ -111,7 +111,8 @@ impl App {
         let just_opened = self.last_dialog_disc != Some(disc);
         self.last_dialog_disc = Some(disc);
         let popup_open = egui::Popup::is_any_open(ctx);
-        let esc_pressed = !popup_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let capturing_sc = ctx.data(|d| d.get_temp::<Option<crate::store::ShortcutAction>>(egui::Id::new("sc_capturing"))).flatten().is_some();
+        let esc_pressed = !popup_open && !capturing_sc && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let mut keep = true;
         match &mut d {
             Dialog::Conn { cfg, is_new, msg, pass } => {
@@ -1213,6 +1214,13 @@ impl App {
                 let before = serde_json::to_string(&self.sh.store.prefs).unwrap_or_default();
                 let mut tab = self.prefs_tab;
                 let mut search = self.prefs_search.clone();
+                if just_opened {
+                    ctx.data_mut(|d| {
+                        d.remove::<bool>(egui::Id::new("prefs_timeout_changed"));
+                        d.remove::<Option<crate::store::ShortcutAction>>(egui::Id::new("sc_capturing"));
+                        d.remove::<Option<(crate::store::ShortcutAction, crate::store::KeyBind, crate::store::ShortcutAction)>>(egui::Id::new("sc_conflict"));
+                    });
+                }
                 win_sized(ctx, "Preferências", [820.0, 600.0]).open(&mut open).show(ctx, |ui| {
                     let pl = crate::icons::current_pal(ui);
                     // Stitch Header: Auto-saved chip + Global Search Bar
@@ -1223,7 +1231,12 @@ impl App {
                             if !search.is_empty() && ui.small_button("×").on_hover_text("Limpar busca").clicked() {
                                 search.clear();
                             }
-                            ui.add(egui::TextEdit::singleline(&mut search).hint_text("🔎 Buscar configuração…").desired_width(240.0));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut search)
+                                    .id(egui::Id::new("prefs_search_input"))
+                                    .hint_text("🔎 Buscar configuração…")
+                                    .desired_width(240.0),
+                            );
                         });
                     });
                     ui.add_space(6.0);
@@ -1250,7 +1263,7 @@ impl App {
                                 crate::app::PrefsTab::SqlEditor => prefs_tab_editor(ui, p),
                                 crate::app::PrefsTab::ExecutionGrid => prefs_tab_exec_grid(ui, p),
                                 crate::app::PrefsTab::Connections => prefs_tab_connections(ui, p),
-                                crate::app::PrefsTab::Shortcuts => prefs_tab_shortcuts(ui),
+                                crate::app::PrefsTab::Shortcuts => prefs_tab_shortcuts(ui, p),
                             }
                         }
                     });
@@ -1266,6 +1279,10 @@ impl App {
                     self.sh.save();
                 }
                 if !open || close_clicked {
+                    ctx.data_mut(|d| {
+                        d.remove::<Option<crate::store::ShortcutAction>>(egui::Id::new("sc_capturing"));
+                        d.remove::<Option<(crate::store::ShortcutAction, crate::store::KeyBind, crate::store::ShortcutAction)>>(egui::Id::new("sc_conflict"));
+                    });
                     self.sh.save();
                     keep = false;
                 }
@@ -1786,9 +1803,28 @@ fn render_pref_item(ui: &mut egui::Ui, p: &mut crate::store::Prefs, id: &str, di
         "query_timeout_secs" => {
             crate::icons::setting_row(ui, "Tempo limite das consultas", "Cancela execuções acima deste tempo (0 = sem limite).", divider, |ui| {
                 let mut qt = p.query_timeout_secs;
-                ui.add(egui::DragValue::new(&mut qt).range(0..=86_400).suffix(" s"));
-                p.query_timeout_secs = qt;
+                if ui.add(egui::DragValue::new(&mut qt).range(0..=86_400).suffix(" s")).changed() {
+                    p.query_timeout_secs = qt;
+                    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("prefs_timeout_changed"), true));
+                }
             });
+            if ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("prefs_timeout_changed")).unwrap_or(false)) {
+                let pl = crate::icons::current_pal(ui);
+                let msg = if p.query_timeout_secs > 0 {
+                    format!("Aviso: este tempo limite cancela automaticamente a execução da query se ela ultrapassar {} s.", p.query_timeout_secs)
+                } else {
+                    "Aviso: tempo limite em 0 s desativa o cancelamento automático de queries por tempo.".to_string()
+                };
+                egui::Frame::new()
+                    .fill(pl.warn.gamma_multiply(0.14))
+                    .stroke(egui::Stroke::new(1.0, pl.warn.gamma_multiply(0.5)))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(msg).small().color(pl.warn));
+                    });
+            }
         }
         "max_rows" => {
             crate::icons::setting_row(ui, "Linhas por página de resultado", "Tamanho padrão de cada bloco buscado no grid de dados.", divider, |ui| {
@@ -1796,6 +1832,18 @@ fn render_pref_item(ui: &mut egui::Ui, p: &mut crate::store::Prefs, id: &str, di
                 ui.add(egui::DragValue::new(&mut n).range(1..=1_000_000));
                 p.max_rows = n as usize;
             });
+            if p.max_rows > 200 {
+                let pl = crate::icons::current_pal(ui);
+                egui::Frame::new()
+                    .fill(pl.warn.gamma_multiply(0.14))
+                    .stroke(egui::Stroke::new(1.0, pl.warn.gamma_multiply(0.5)))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new("Atenção: valores acima de 200 aumentam o consumo de memória e podem causar lentidão no grid.").small().color(pl.warn));
+                    });
+            }
         }
         "null_text" => {
             crate::icons::setting_row(ui, "Texto para NULL", "Rótulo exibido nas células nulas da grade de resultados.", divider, |ui| {
@@ -1866,11 +1914,13 @@ fn prefs_tab_general(ui: &mut egui::Ui, p: &mut crate::store::Prefs) {
         render_pref_item(ui, p, "grid_font_size", true);
         if p.editor_font_size.is_some() || p.grid_font_size.is_some() {
             ui.add_space(6.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Igualar à interface").clicked() {
-                    p.editor_font_size = None;
-                    p.grid_font_size = None;
-                }
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Igualar à interface").clicked() {
+                        p.editor_font_size = None;
+                        p.grid_font_size = None;
+                    }
+                });
             });
         }
     });
@@ -1925,16 +1975,145 @@ fn prefs_tab_connections(ui: &mut egui::Ui, p: &mut crate::store::Prefs) {
     });
 }
 
-fn prefs_tab_shortcuts(ui: &mut egui::Ui) {
+fn is_modifier_key(key: egui::Key) -> bool {
+    matches!(
+        key,
+        egui::Key::ShiftLeft
+            | egui::Key::ShiftRight
+            | egui::Key::ControlLeft
+            | egui::Key::ControlRight
+            | egui::Key::AltLeft
+            | egui::Key::AltRight
+            | egui::Key::SuperLeft
+            | egui::Key::SuperRight
+    )
+}
+
+fn prefs_tab_shortcuts(ui: &mut egui::Ui, p: &mut crate::store::Prefs) {
     let pl = crate::icons::current_pal(ui);
-    crate::icons::section_card_header(ui, "Atalhos de teclado", "Referência rápida de navegação, editor e modais", |ui| {
+    let cap_id = egui::Id::new("sc_capturing");
+    let conf_id = egui::Id::new("sc_conflict");
+    let mut capturing = ui.ctx().data(|d| d.get_temp::<Option<crate::store::ShortcutAction>>(cap_id)).flatten();
+    let mut conflict = ui.ctx().data(|d| d.get_temp::<Option<(crate::store::ShortcutAction, crate::store::KeyBind, crate::store::ShortcutAction)>>(conf_id)).flatten();
+
+    if let Some(act) = capturing {
+        let (events, held) = ui.ctx().input(|i| (i.events.clone(), i.modifiers));
+        for ev in events {
+            if let egui::Event::Key { key, pressed: true, modifiers, .. } = ev {
+                if key == egui::Key::Escape {
+                    capturing = None;
+                    break;
+                }
+                if key == egui::Key::Tab || is_modifier_key(key) {
+                    continue;
+                }
+                let ctrl = modifiers.command || modifiers.ctrl || held.command || held.ctrl;
+                let shift = modifiers.shift || held.shift;
+                let alt = modifiers.alt || held.alt;
+                let bind = crate::store::KeyBind::new(ctrl, shift, alt, key);
+                if let Some(other) = p.shortcut_conflict(act, &bind) {
+                    conflict = Some((act, bind, other));
+                } else {
+                    if bind == act.default_bind() {
+                        p.shortcuts.remove(act.key_id());
+                    } else {
+                        p.shortcuts.insert(act.key_id().to_string(), bind);
+                    }
+                    conflict = None;
+                }
+                capturing = None;
+                break;
+            }
+        }
+    }
+
+    if let Some((target, bind, other)) = conflict.clone() {
+        egui::Frame::new()
+            .fill(pl.warn.gamma_multiply(0.14))
+            .stroke(egui::Stroke::new(1.0, pl.warn.gamma_multiply(0.55)))
+            .corner_radius(egui::CornerRadius::same(6))
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("Conflito: {} já está atribuído a \"{}\".", bind.format_label(), other.label())).color(pl.warn));
+                    if ui.small_button("Trocar mesmo assim").clicked() {
+                        let prev = p.shortcut_for(target);
+                        if prev == other.default_bind() {
+                            p.shortcuts.remove(other.key_id());
+                        } else {
+                            p.shortcuts.insert(other.key_id().to_string(), prev);
+                        }
+                        if bind == target.default_bind() {
+                            p.shortcuts.remove(target.key_id());
+                        } else {
+                            p.shortcuts.insert(target.key_id().to_string(), bind);
+                        }
+                        conflict = None;
+                    }
+                    if ui.small_button("Cancelar").clicked() {
+                        conflict = None;
+                    }
+                });
+            });
+        ui.add_space(8.0);
+    }
+
+    crate::icons::section_card_header(ui, "Atalhos globais (editáveis)", "Clique em Editar e pressione a nova combinação", |ui| {
+        if !p.shortcuts.is_empty() {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Restaurar todos").clicked() {
+                        p.shortcuts.clear();
+                        capturing = None;
+                        conflict = None;
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        }
+        egui::Grid::new("sc_edit_grid").striped(true).num_columns(3).spacing([20.0, 8.0]).show(ui, |ui| {
+            for act in crate::store::ShortcutAction::ALL {
+                let is_cap = capturing == Some(act);
+                let is_custom = p.shortcuts.contains_key(act.key_id());
+                ui.label(act.label());
+                if is_cap {
+                    crate::icons::chip(ui, None, "Pressione uma tecla… (Esc cancela)", pl.warn);
+                } else {
+                    ui.label(RichText::new(p.shortcut_text(act)).monospace().strong().color(if is_custom { pl.warn } else { pl.accent }));
+                }
+                ui.horizontal(|ui| {
+                    if ui.small_button(if is_cap { "Cancelar" } else { "Editar" }).clicked() {
+                        capturing = if is_cap { None } else { Some(act) };
+                        conflict = None;
+                    }
+                    if is_custom && ui.small_button("Padrão").clicked() {
+                        p.shortcuts.remove(act.key_id());
+                        if capturing == Some(act) {
+                            capturing = None;
+                        }
+                        conflict = None;
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    });
+
+    ui.add_space(10.0);
+    crate::icons::section_card_header(ui, "Navegação fixa (interface e grade)", "Atalhos internos de diálogos, grade e autocomplete", |ui| {
         egui::Grid::new("sc_grid").striped(true).num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
             for (k, d) in SHORTCUTS_LIST {
-                ui.label(RichText::new(*k).monospace().strong().color(pl.accent));
+                ui.label(RichText::new(*k).monospace().strong().color(pl.weak));
                 ui.label(*d);
                 ui.end_row();
             }
         });
+    });
+
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(cap_id, capturing);
+        d.insert_temp(conf_id, conflict);
     });
 }
 
@@ -2248,7 +2427,7 @@ mod dialog_nav_tests {
             prefs_tab_editor(ui, &mut p);
             prefs_tab_exec_grid(ui, &mut p);
             prefs_tab_connections(ui, &mut p);
-            prefs_tab_shortcuts(ui);
+            prefs_tab_shortcuts(ui, &mut p);
         });
         out.textures_delta.clear();
     }
@@ -2267,5 +2446,89 @@ mod dialog_nav_tests {
         out.textures_delta.clear();
         assert!(app.dialog.is_none());
         assert!(!app.allow_close);
+    }
+
+    #[test]
+    fn prefs_search_keeps_focus_after_first_character() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.dialog = Some(Dialog::Prefs);
+        let base = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+            ..Default::default()
+        };
+        ctx.run_ui(base.clone(), |ui| app.dialogs(ui.ctx())).textures_delta.clear();
+        let search_id = egui::Id::new("prefs_search_input");
+        ctx.memory_mut(|m| m.request_focus(search_id));
+
+        let mut type_n = base.clone();
+        type_n.events.push(egui::Event::Text("n".into()));
+        ctx.run_ui(type_n, |ui| app.dialogs(ui.ctx())).textures_delta.clear();
+        assert_eq!(app.prefs_search, "n");
+        assert!(ctx.memory(|m| m.has_focus(search_id)), "search field must keep focus after 1st char");
+
+        let mut type_u = base;
+        type_u.events.push(egui::Event::Text("u".into()));
+        ctx.run_ui(type_u, |ui| app.dialogs(ui.ctx())).textures_delta.clear();
+        assert_eq!(app.prefs_search, "nu");
+        assert!(ctx.memory(|m| m.has_focus(search_id)), "search field must keep focus after 2nd char");
+    }
+
+    #[test]
+    fn shortcut_capture_accepts_key_and_esc_cancels_without_closing_prefs() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.dialog = Some(Dialog::Prefs);
+        app.prefs_tab = crate::app::PrefsTab::Shortcuts;
+        let cap_id = egui::Id::new("sc_capturing");
+        ctx.data_mut(|d| d.insert_temp(cap_id, Some(crate::store::ShortcutAction::Execute)));
+
+        // Esc cancels capture and keeps Preferences open
+        let mut esc_in = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0))),
+            ..Default::default()
+        };
+        esc_in.events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+        ctx.run_ui(esc_in, |ui| app.dialogs(ui.ctx())).textures_delta.clear();
+        assert!(app.dialog.is_some(), "Preferences must stay open when Esc cancels capture");
+        assert_eq!(ctx.data(|d| d.get_temp::<Option<crate::store::ShortcutAction>>(cap_id)).flatten(), None);
+
+        // Modifier-only ControlLeft must NOT end capture
+        ctx.data_mut(|d| d.insert_temp(cap_id, Some(crate::store::ShortcutAction::Execute)));
+        let mut mod_in = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0))),
+            ..Default::default()
+        };
+        mod_in.events.push(egui::Event::Key { key: egui::Key::ControlLeft, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
+        ctx.run_ui(mod_in, |ui| app.dialogs(ui.ctx())).textures_delta.clear();
+        assert_eq!(ctx.data(|d| d.get_temp::<Option<crate::store::ShortcutAction>>(cap_id)).flatten(), Some(crate::store::ShortcutAction::Execute));
+
+        // Capture Ctrl+Shift+K for Execute
+        let mut combo_in = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0))),
+            ..Default::default()
+        };
+        combo_in.events.push(egui::Event::Key { key: egui::Key::K, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND | egui::Modifiers::SHIFT });
+        ctx.run_ui(combo_in, |ui| app.dialogs(ui.ctx())).textures_delta.clear();
+        assert_eq!(app.sh.store.prefs.shortcut_text(crate::store::ShortcutAction::Execute), "Ctrl+Shift+K");
+    }
+
+    #[test]
+    fn custom_shortcut_dispatches_action_in_app() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        let f9 = crate::store::KeyBind::new(false, false, false, egui::Key::F9);
+        app.sh.store.prefs.shortcuts.insert(crate::store::ShortcutAction::NewScript.key_id().into(), f9);
+        let before_tabs = app.tabs.len();
+        let mut f9_in = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 720.0))),
+            ..Default::default()
+        };
+        f9_in.events.push(egui::Event::Key { key: egui::Key::F9, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+        ctx.run_ui(f9_in, |ui| {
+            let c = ui.ctx().clone();
+            app.frame_logic(&c, ui);
+        }).textures_delta.clear();
+        assert_eq!(app.tabs.len(), before_tabs + 1, "custom NewScript shortcut F9 opened a new tab");
     }
 }
